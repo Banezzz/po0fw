@@ -85,6 +85,7 @@ function parseTokens(raw) {
   return out;
 }
 
+// 提示文案里的示例 token 写成 pgnfw_你的token，避免被这条正则误打码成 pgnfw_***
 function redact(s) {
   return String(s).replace(/pgnfw_[0-9A-Za-z]+/g, "pgnfw_***");
 }
@@ -253,7 +254,7 @@ async function ensure(ctx, item, index, cellular) {
       kvState: kvState,
       kvHist: kvHist,
       slot: item.slot,
-      st: { error: "缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或直接粘贴面板里那整条加白链接" },
+      st: { error: "缺 serviceId：写成 1467:pgnfw_你的token（数字换成你的 serviceId），或直接粘贴面板里那整条加白链接" },
     };
   }
   const st = await apiCallWithRetry(ctx, item);
@@ -320,7 +321,7 @@ export default async function (ctx) {
     ctx.notify({
       title: "po0 防火墙加白",
       subtitle: "未配置 token",
-      body: "模块参数 tokens 填入 serviceId:token（如 1467:pgnfw_xxx），多个用英文逗号分割",
+      body: "模块参数 tokens 填入 serviceId:token（如 1467:pgnfw_你的token），多个用英文逗号分割",
     });
     return;
   }
