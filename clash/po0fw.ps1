@@ -11,6 +11,13 @@
     .\po0fw.ps1              正常上报（任务计划程序里用这个）
     .\po0fw.ps1 -Show        上报并把结果打到控制台（手动排错用）
     .\po0fw.ps1 -ShowPin     打印服务端证书的 SHA-256 指纹，用于配置 pin
+                             （新接口在 Cloudflare 后面，证书会轮换，一般不要钉）
+
+  接口（2026-12 起）：GET https://console.po0.io/modules/servers/penguin/api/firewall.php
+    ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
+  必须用 GET：POST 不读 URL 上的参数，会回 400 serviceId is required。
+  旧接口 https://124.221.69.228/api/firewall/<token>/add 已废弃。
+  本脚本没有强制 IPv4：网络有 IPv6 时服务端可能记下 IPv6 出口，结果里会标 ⚠️。
 
   配置：同目录的 po0fw.json，见 po0fw.json.example。
 
@@ -115,7 +122,7 @@ if (-not $ConfigPath) { $ConfigPath = Join-Path $scriptDir 'po0fw.json' }
 
 $cfg = @{
   tokens       = ''
-  api          = 'https://124.221.69.228/api/firewall'
+  api          = 'https://console.po0.io/modules/servers/penguin/api/firewall.php'
   tls          = 'strict'      # strict | pinned | insecure
   pin          = ''
   notify       = 'change'      # change | always | fail | off（默认 change，跟 Shadowrocket 一样）
@@ -141,6 +148,11 @@ if (Test-Path -LiteralPath $ConfigPath) {
     Write-Host "[po0fw] 配置文件解析失败：$ConfigPath -- $($_.Exception.Message)"
     exit 2
   }
+}
+
+# 旧配置里可能还留着裸 IP 的 api，那个接口已经废弃
+if ([string]$cfg.api -match '124\.221\.69\.228') {
+  $cfg.api = 'https://console.po0.io/modules/servers/penguin/api/firewall.php'
 }
 
 if (-not $cfg.stateDir) {
@@ -241,22 +253,19 @@ function Invoke-Po0Post {
   $result = @{ code = 0; body = ''; error = '' }
   try {
     $req = [System.Net.HttpWebRequest]::CreateHttp($Url)
-    $req.Method = 'POST'
-    $req.ContentType = 'application/json'
+    # 新接口只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
+    $req.Method = 'GET'
+    $req.Accept = 'application/json'
     $req.Timeout = [int]$cfg.timeoutSec * 1000
     $req.ReadWriteTimeout = [int]$cfg.timeoutSec * 1000
     $req.AllowAutoRedirect = $false
     $req.UserAgent = 'po0fw-ps'
     # 绕过系统代理。注意 TUN 模式绕不过去，那要靠 Clash 里的
-    # IP-CIDR ... DIRECT 规则（见 override.yaml）。
+    # DOMAIN,console.po0.io,DIRECT 规则（见 override.yaml）。
     $req.Proxy = $null
     # 三种模式的判断都在 C# 校验器里，strict 也走它（返回 errors == None）。
     # C# 编译失败时留空，退回系统默认校验（等价于 strict）。
     if ($null -ne $script:CertCallback) { $req.ServerCertificateValidationCallback = $script:CertCallback }
-
-    $req.ContentLength = 0
-    $reqStream = $req.GetRequestStream()
-    $reqStream.Close()
 
     $resp = $req.GetResponse()
     try {
@@ -283,7 +292,7 @@ function Invoke-Po0Post {
   return $result
 }
 
-# 只对传输层失败重试；服务端给了明确答复（含 403 槽位冲突）就不再试
+# 只对传输层失败重试；服务端给了明确答复（含 401 token 错、403 槽位冲突）就不再试
 function Invoke-Po0PostWithRetry {
   param([string]$Url)
   $attempt = 1
@@ -299,7 +308,8 @@ function Invoke-Po0PostWithRetry {
 # ---------- -ShowPin ----------
 
 if ($ShowPin) {
-  $probe = ([string]$cfg.api) -replace '/api/firewall/?$', '/'
+  $u = [uri]([string]$cfg.api)
+  $probe = '{0}://{1}/' -f $u.Scheme, $u.Authority
   [Po0FwCertV2]::Mode = 'insecure'      # 取指纹时先放行，否则自签证书连不上
   [Po0FwCertV2]::LastFingerprint = ''
   try {
@@ -313,7 +323,7 @@ if ($ShowPin) {
   } catch { }
   $captured = [Po0FwCertV2]::LastFingerprint
   if (-not $captured) {
-    Write-Host "取证书失败：确认 $probe 可达，且当前出口 IP 已在白名单里"
+    Write-Host "取证书失败：确认 $probe 可达"
     exit 1
   }
   Write-Host ''
@@ -329,8 +339,8 @@ if ($ShowPin) {
 # ---------- 主流程 ----------
 
 if (-not $cfg.tokens) {
-  Write-Log "❌ 未配置 token：在 $ConfigPath 的 tokens 字段填入 pgnfw_ token"
-  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body "在 $ConfigPath 的 tokens 字段填入 pgnfw_ token"
+  Write-Log "❌ 未配置 token：在 $ConfigPath 的 tokens 字段填入 serviceId:pgnfw_token（如 1467:pgnfw_xxx）"
+  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body "在 $ConfigPath 的 tokens 字段填入 serviceId:pgnfw_token（如 1467:pgnfw_xxx）"
   exit 2
 }
 if (@('strict', 'pinned', 'insecure') -notcontains $cfg.tls) {
@@ -350,13 +360,31 @@ if ($cfg.tls -eq 'pinned' -and -not $cfg.pin) {
   exit 2
 }
 
-# 分隔符兼容 , | ; 和空白；每段可带 @槽位 后缀。
-# 必须用 @() 包住：只剩一个 token 时管道会返回标量字符串，
-# StrictMode 下对它取 .Count 会直接抛错。
-$items = @(([string]$cfg.tokens) -split '[,|;\s]+' | Where-Object { $_ -like 'pgnfw_*' })
+function Get-Prop {
+  param($Obj, [string[]]$Keys)
+  if ($null -eq $Obj -or -not ($Obj -is [System.Management.Automation.PSCustomObject])) { return $null }
+  foreach ($k in $Keys) {
+    if ($Obj.PSObject.Properties.Name -contains $k) {
+      $v = $Obj.$k
+      # 数组要用逗号包一层返回，否则会被管道展开（单元素变标量、空数组变 $null）
+      if ($v -is [System.Array]) { return ,$v }
+      if ($null -ne $v -and "$v" -ne '') { return $v }
+    }
+  }
+  return $null
+}
+
+function Hide-Token { param([string]$Text) return ($Text -replace 'pgnfw_[0-9A-Za-z]+', 'pgnfw_***') }
+
+# 分隔符兼容 , | ; 和空白。每段三种写法：
+#   1467:pgnfw_xxx[@槽位]   serviceId:token
+#   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条加白链接
+#   pgnfw_xxx[@槽位]         旧写法，缺 serviceId，会报错提示
+# 必须用 @() 包住：只剩一项时管道会返回标量，StrictMode 下对它取 .Count 会直接抛错。
+$items = @(([string]$cfg.tokens) -split '[,|;\s]+' | Where-Object { $_ -match 'pgnfw_' })
 if ($items.Count -eq 0) {
-  Write-Log '❌ tokens 里没有合法的 pgnfw_ token'
-  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body 'tokens 里没有合法的 pgnfw_ token'
+  Write-Log '❌ tokens 里没有合法的配置项（应为 1467:pgnfw_xxx 这种 serviceId:token）'
+  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body 'tokens 里没有合法的 serviceId:pgnfw_token'
   exit 2
 }
 
@@ -367,66 +395,111 @@ $changed = $false
 $lines = New-Object System.Collections.Generic.List[string]
 
 foreach ($item in $items) {
+  $sid = ''
+  $token = ''
+  $slot = ''
+  if ($item -match '[?&]token=(pgnfw_[0-9A-Za-z]+)') {
+    $token = $Matches[1]
+    if ($item -match '[?&]serviceId=(\d+)') { $sid = $Matches[1] }
+    if ($item -match '[?&]slot=(\d+)') { $slot = $Matches[1] }
+  } elseif ($item -match '^(?:(\d+)[:：])?(pgnfw_[0-9A-Za-z]+)(?:@(\S*))?$') {
+    if ($Matches.ContainsKey(1)) { $sid = $Matches[1] }
+    $token = $Matches[2]
+    if ($Matches.ContainsKey(3)) { $slot = $Matches[3] }
+  } else {
+    continue
+  }
   $total++
   $idx = $total
-
-  $token = $item
-  $slot = ''
-  if ($item -match '^(.+?)@(.+)$') { $token = $Matches[1]; $slot = $Matches[2] }
-
-  $url = "{0}/{1}/add" -f ([string]$cfg.api).TrimEnd('/'), [uri]::EscapeDataString($token)
-  if ($slot) { $url += "?slot=" + [uri]::EscapeDataString($slot) }
 
   $pinTag = if ($slot) { " 📌$slot" } else { '' }
   $head = "#$idx$pinTag"
 
-  $r = Invoke-Po0PostWithRetry -Url $url
-
   $applied = $false
   $currentIp = ''
 
-  if ($r.code -eq 0) {
-    $lines.Add("$head ❌ 请求失败: $($r.error)")
-    Write-Log "$head 请求失败（已重试 $($cfg.maxAttempts) 次）: $($r.error)"
+  if (-not $sid) {
+    $lines.Add("$head ❌ 缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或粘贴面板里整条加白链接")
+    Write-Log "$head 缺 serviceId（旧写法 pgnfw_xxx 已不够用）"
   } else {
-    $data = $null
-    if ($r.body) { try { $data = $r.body | ConvertFrom-Json } catch { } }
-    if ($data -and $data.PSObject.Properties.Name -contains 'currentIp' -and $data.currentIp) {
-      $currentIp = [string]$data.currentIp
-      $exitIp = $currentIp
-    }
+    $url = '{0}?action=add&serviceId={1}&token={2}' -f ([string]$cfg.api), $sid, [uri]::EscapeDataString($token)
+    if ($slot) { $url += '&slot=' + [uri]::EscapeDataString($slot) }
 
-    if ($r.code -eq 403) {
-      $lines.Add("$head ❌ 槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除")
-      Write-Log "$head 槽位冲突 (403)"
-    } elseif ($r.code -ne 200) {
-      $lines.Add("$head ❌ HTTP $($r.code)")
-      $snippet = if ($r.body.Length -gt 120) { $r.body.Substring(0, 120) } else { $r.body }
-      Write-Log "$head HTTP $($r.code): $snippet"
-    } elseif (-not $data) {
-      $lines.Add("$head ❌ 响应异常")
-      Write-Log "$head 响应无法解析: $($r.body)"
+    $r = Invoke-Po0PostWithRetry -Url $url
+
+    if ($r.code -eq 0) {
+      $lines.Add("$head ❌ 请求失败: $(Hide-Token $r.error)")
+      Write-Log "$head 请求失败（已重试 $($cfg.maxAttempts) 次）: $(Hide-Token $r.error)"
     } else {
-      # 服务端把 whitelist 与 currentIp 都归一化成 x.x.x.0/24
-      $enabled = ($data.PSObject.Properties.Name -contains 'enabled') -and ($data.enabled -eq $true)
-      $wl = @()
-      if ($data.PSObject.Properties.Name -contains 'whitelist' -and $data.whitelist) {
-        foreach ($e in $data.whitelist) {
-          if ($e -is [string]) { $wl += $e }
-          elseif ($e -and $e.PSObject.Properties.Name -contains 'ip') { $wl += [string]$e.ip }
+      $data = $null
+      if ($r.body) { try { $data = $r.body | ConvertFrom-Json } catch { } }
+      $msg = Hide-Token ([string](Get-Prop $data @('message', 'msg', 'error')))
+      $bodyCode = Get-Prop $data @('code')
+      # 兼容 {code, message, data:{...}} 外面再包一层的写法
+      $p = $data
+      $inner = Get-Prop $data @('data')
+      if ($inner -is [System.Management.Automation.PSCustomObject]) { $p = $inner }
+      $ipVal = Get-Prop $p @('currentIp', 'current_ip', 'clientIp', 'client_ip', 'ip')
+      if (-not $ipVal) { $ipVal = Get-Prop $data @('currentIp', 'current_ip', 'clientIp', 'client_ip', 'ip') }
+      if ($ipVal) { $currentIp = [string]$ipVal; $exitIp = $currentIp }
+      $v6 = if ($currentIp -like '*:*') { ' ⚠️ 服务端看到的是 IPv6 出口' } else { '' }
+      $snippet = Hide-Token $(if ($r.body.Length -gt 300) { $r.body.Substring(0, 300) } else { $r.body })
+
+      $bodyFail = ($bodyCode -is [int] -or $bodyCode -is [long]) -and [int]$bodyCode -ge 400
+      if ($data -and ($data.PSObject.Properties.Name -contains 'success') -and $data.success -eq $false) { $bodyFail = $true }
+
+      if ($r.code -eq 401) {
+        $lines.Add("$head ❌ HTTP 401 $(if ($msg) { $msg } else { 'Unauthorized' })（serviceId 与 token 对不上，或 token 已在面板重置）")
+        Write-Log "$head HTTP 401: $msg"
+      } elseif ($r.code -eq 403) {
+        $lines.Add("$head ❌ HTTP 403 $msg（槽位冲突时需先去面板删旧槽位；没有 message 多半是被 Cloudflare 拦了）")
+        Write-Log "$head HTTP 403: $snippet"
+      } elseif ($r.code -lt 200 -or $r.code -ge 300) {
+        $lines.Add("$head ❌ HTTP $($r.code) $msg")
+        Write-Log "$head HTTP $($r.code): $snippet"
+      } elseif (-not $data) {
+        $lines.Add("$head ❌ 响应不是 JSON")
+        Write-Log "$head 响应无法解析: $snippet"
+      } elseif ($bodyFail) {
+        $lines.Add("$head ❌ $(if ($msg) { $msg } else { '服务端拒绝' })")
+        Write-Log "$head 失败: $snippet"
+      } elseif (($p.PSObject.Properties.Name -contains 'enabled') -and $p.enabled -eq $false) {
+        $lines.Add("$head ⚠️ 防火墙未启用")
+        Write-Log "$head 防火墙未启用"
+      } else {
+        $rawList = $null
+        if ($inner -is [System.Array]) { $rawList = $inner }
+        else { $rawList = Get-Prop $p @('whitelist', 'list', 'ips', 'items') }
+        if ($null -ne $rawList -and $currentIp) {
+          # 服务端可能把 whitelist 与 currentIp 都归一化成 x.x.x.0/24
+          $wl = @()
+          foreach ($e in @($rawList)) {
+            if ($e -is [string]) { $wl += $e }
+            else {
+              $ip = Get-Prop $e @('ip', 'cidr', 'address')
+              if ($ip) { $wl += [string]$ip }
+            }
+          }
+          $limit = Get-Prop $p @('limit', 'max', 'maxCount')
+          if (-not $limit) { $limit = '?' }
+          if ($wl -contains $currentIp) {
+            $applied = $true
+            $lines.Add("$head ✅ $($wl.Count)/$limit  $currentIp$v6")
+          } else {
+            $lines.Add("$head ❌ 加白未生效（白名单里没有当前出口 $currentIp）")
+            Write-Log "$head 未生效: $($wl -join ', ')"
+          }
+        } else {
+          # 没回显白名单：2xx 且没说失败就当已加白。成功时的返回结构尚未实测，留原文对照。
+          $applied = $true
+          $tail = if ($msg) { " · $msg" } else { '' }
+          $ipPart = if ($currentIp) { " $currentIp" } else { '' }
+          $lines.Add("$head ✅ 已加白$ipPart$v6$tail")
+          Write-Log "$head 未识别的成功返回: $snippet"
         }
       }
-      $limit = if ($data.PSObject.Properties.Name -contains 'limit') { $data.limit } else { '?' }
-      if ($enabled -and ($wl -contains $currentIp)) {
-        $applied = $true
-        $okCount++
-        $lines.Add("$head ✅ $($wl.Count)/$limit  $currentIp")
-      } else {
-        $reason = if (-not $enabled) { '防火墙未启用' } else { '写入未生效' }
-        $lines.Add("$head ❌ 加白未生效（$reason）")
-        Write-Log "$head 未生效（$reason）: $($wl -join ', ')"
-      }
     }
+    if ($applied) { $okCount++ }
   }
 
   # 只在出口 IP 或加白状态变化时才吵，例行运行保持安静
