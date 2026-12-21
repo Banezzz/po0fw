@@ -6,19 +6,22 @@
  * 因此 Egern 不复用共享脚本 scripts/po0-firewall-whitelist.js，而是本独立文件。
  * 两者业务逻辑保持一致——改动加白/槽位/通知策略时请同步修改两份。
  *
- * 行为：POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]，把本机当前
- *   出口 IP 加白。token 走 URL 路径；服务端对已在白名单的 IP 幂等；写满 5 个后按
- *   写入时间 FIFO 淘汰（带 slot 的行永不淘汰）。token 来自模块参数 tokens
- *   （ctx.env.tokens），可带 @槽位 后缀（pgnfw_xxx@0）钉固定坑位。
- * 加白粒度为 C 段（/24）：服务端把 whitelist 条目和 currentIp 归一化成
- *   x.x.x.0/24 回显，同段换 IP 不产生新写入；匹配用 sameC24() 兼容混杂格式。
+ * 行为：GET https://console.po0.io/modules/servers/penguin/api/firewall.php
+ *   ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]，把本机当前出口 IP 加白。
+ *   必须用 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）。
+ *   旧接口 124.221.69.228/api/firewall/<token>/add 已废弃。
+ *   配置来自模块参数 tokens（ctx.env.tokens），每台机器一项 serviceId:token
+ *   （如 1467:pgnfw_xxx），也可直接粘贴整条加白链接；可带 @槽位 后缀钉固定坑位。
+ *   成功时的返回结构尚未实测，解析逻辑与共享脚本的 normalize() 一致。
+ * 加白粒度（旧接口实测）为 C 段（/24）：whitelist 条目和 currentIp 可能被归一化成
+ *   x.x.x.0/24 回显；匹配用 sameC24() 兼容混杂格式。
  *
  * 健壮性（针对 network 触发，切网瞬间在途连接会被掐断）：
  *   请求带硬超时、传输失败退避重试、每个 token 独立成败，
  *   与共享脚本 scripts/po0-firewall-whitelist.js 保持同一套语义。
  */
 
-const API_BASE = "https://124.221.69.228/api/firewall/"; // + <token> + "/add"
+const API_URL = "https://console.po0.io/modules/servers/penguin/api/firewall.php";
 const STORE_PREFIX = "po0_fw_";
 const HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
 
@@ -50,22 +53,40 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-// tokens 分隔符兼容 , | ; 、 空白；每段可带 @槽位 后缀
+// 分隔符兼容 , | ; 、 空白。每段三种写法（与共享脚本的 parseItems() 一致）：
+//   1467:pgnfw_xxx[@槽位]   serviceId:token
+//   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条链接
+//   pgnfw_xxx[@槽位]         旧写法，缺 serviceId，sid 为 null，运行时报错提示
 function parseTokens(raw) {
-  return String(raw || "")
+  const out = [];
+  String(raw || "")
     .split(/[,|;、\s]+/)
-    .map(function (s) {
-      return s.trim();
-    })
-    .filter(function (s) {
-      return s.indexOf("pgnfw_") === 0;
-    })
-    .map(function (s) {
-      const at = s.indexOf("@");
-      if (at === -1) return { token: s, slot: null };
-      const n = parseInt(s.slice(at + 1), 10);
-      return { token: s.slice(0, at), slot: isNaN(n) ? null : n };
+    .forEach(function (seg) {
+      seg = seg.trim();
+      if (!seg) return;
+      let sid = null;
+      let token = null;
+      let slot = null;
+      let m = seg.match(/[?&]token=(pgnfw_[0-9A-Za-z]+)/);
+      if (m) {
+        token = m[1];
+        sid = (seg.match(/[?&]serviceId=(\d+)/i) || [])[1] || null;
+        slot = (seg.match(/[?&]slot=(\d+)/) || seg.match(/@(\d+)$/) || [])[1] || null;
+      } else {
+        m = seg.match(/^(?:(\d+)[:：])?(pgnfw_[0-9A-Za-z]+)(?:@(\S*))?$/);
+        if (!m) return;
+        sid = m[1] || null;
+        token = m[2];
+        slot = m[3] || null;
+      }
+      const n = slot === null ? NaN : parseInt(slot, 10);
+      out.push({ sid: sid, token: token, slot: isNaN(n) ? null : n });
     });
+  return out;
+}
+
+function redact(s) {
+  return String(s).replace(/pgnfw_[0-9A-Za-z]+/g, "pgnfw_***");
 }
 
 // WiFi 有 ssid 视为非蜂窝；否则若有蜂窝载波/制式则视为蜂窝（仅用于 📶 标记）
@@ -94,17 +115,97 @@ function readHistory(ctx, key) {
   });
 }
 
-async function apiCall(ctx, token, slot) {
-  let url = API_BASE + encodeURIComponent(token) + "/add";
-  if (slot !== null && slot !== undefined && slot !== "") {
-    url += "?slot=" + encodeURIComponent(slot);
+function pick(o, keys) {
+  if (!o || typeof o !== "object") return undefined;
+  for (let i = 0; i < keys.length; i++) {
+    const v = o[keys[i]];
+    if (v !== undefined && v !== null && v !== "") return v;
+  }
+  return undefined;
+}
+
+// 与共享脚本的 normalize() 同一套规则：
+// 返回 {applied, enabled, whitelist, slotOf, limit, currentIp, message} 或 {error, final}
+function normalize(status, body) {
+  let data = null;
+  try {
+    data = JSON.parse(body);
+  } catch (e) {}
+  const obj = data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  const msg = pick(obj, ["message", "msg", "error"]);
+  const code = obj && typeof obj.code === "number" ? obj.code : null;
+  const failed =
+    status >= 400 ||
+    (code !== null && code >= 400) ||
+    (obj && (obj.success === false || obj.result === "error" || obj.status === "error"));
+
+  if (failed) {
+    const c = status >= 400 ? status : code;
+    let hint = "";
+    if (c === 401) hint = "（serviceId 与 token 对不上，或 token 已在面板重置）";
+    else if (c === 403 && /slot|槽/i.test(String(msg || ""))) hint = "（本机 IP 已在其它槽位，先去面板删掉）";
+    else if (c === 403 && !obj) hint = "（可能被 Cloudflare 拦截，检查是否真的直连）";
+    return {
+      error: "HTTP " + (c || status) + " " + String(msg || String(body || "").slice(0, 80)) + hint,
+      final: !!c && c >= 400 && c < 500,
+      currentIp: pick(obj, ["currentIp", "current_ip"]),
+    };
+  }
+  if (!obj) return { error: "响应不是 JSON（HTTP " + status + "）: " + String(body || "").slice(0, 80) };
+
+  const p = obj.data && typeof obj.data === "object" && !Array.isArray(obj.data) ? obj.data : obj;
+  const rawList = Array.isArray(obj.data) ? obj.data : pick(p, ["whitelist", "list", "ips", "items"]);
+  const ipKeys = ["currentIp", "current_ip", "clientIp", "client_ip", "ip"];
+  const st = {
+    enabled: pick(p, ["enabled"]),
+    limit: pick(p, ["limit", "max", "maxCount"]),
+    currentIp: pick(p, ipKeys) || pick(obj, ipKeys),
+    message: msg,
+    slotOf: {},
+    whitelist: null,
+  };
+  if (st.currentIp !== undefined) st.currentIp = String(st.currentIp);
+  if (Array.isArray(rawList)) {
+    st.whitelist = rawList
+      .map(function (e) {
+        if (e && typeof e === "object") {
+          const ip = pick(e, ["ip", "cidr", "address"]);
+          if (ip !== undefined && e.slot !== null && e.slot !== undefined) st.slotOf[ip] = e.slot;
+          return ip === undefined ? null : String(ip);
+        }
+        return e === null || e === undefined ? null : String(e);
+      })
+      .filter(function (ip) {
+        return ip !== null;
+      });
+  }
+  if (st.enabled === false) st.applied = false;
+  else if (st.whitelist && st.currentIp) {
+    st.applied = st.whitelist.some(function (ip) {
+      return sameC24(ip, st.currentIp);
+    });
+  } else st.applied = true; // 没回显白名单：2xx 且没说失败，就当已加白
+  if (!st.whitelist || !st.currentIp) {
+    try {
+      console.log("[po0fw] unrecognized success body: " + redact(String(body || "").slice(0, 300)));
+    } catch (e) {}
+  }
+  return st;
+}
+
+async function apiCall(ctx, item) {
+  let url =
+    API_URL +
+    "?action=add&serviceId=" + encodeURIComponent(item.sid) +
+    "&token=" + encodeURIComponent(item.token);
+  if (item.slot !== null && item.slot !== undefined && item.slot !== "") {
+    url += "&slot=" + encodeURIComponent(item.slot);
   }
   let resp;
   try {
     resp = await withTimeout(
-      ctx.http.post(url, {
-        headers: { "Content-Type": "application/json" },
-        body: "",
+      ctx.http.get(url, {
+        headers: { Accept: "application/json" },
         timeout: 10000,
       }),
       REQ_TIMEOUT_MS
@@ -116,37 +217,7 @@ async function apiCall(ctx, token, slot) {
   try {
     text = await resp.text();
   } catch (e) {}
-  let data = null;
-  try {
-    data = JSON.parse(text);
-  } catch (e) {}
-  // 带槽位写入且本机 IP 已占用别的槽位 → 服务端 403 冲突，需去 UI 删旧槽位
-  if (resp.status === 403) {
-    return {
-      error: "槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除",
-      conflict: true,
-      currentIp: data && data.currentIp,
-    };
-  }
-  if (!data) return { error: "响应异常: " + String(text).slice(0, 80) };
-  // 服务端按 C 段（/24）加白，whitelist 与 currentIp 都可能是 x.x.x.0/24
-  // whitelist 元素为 {ip, slot} 对象：记下 ip→slot 再摊平成 IP 数组
-  const raw = Array.isArray(data.whitelist) ? data.whitelist : [];
-  data.slotOf = {};
-  raw.forEach(function (e) {
-    if (e && typeof e === "object" && e.slot !== null && e.slot !== undefined) {
-      data.slotOf[e.ip] = e.slot;
-    }
-  });
-  data.whitelist = raw.map(function (e) {
-    return e && typeof e === "object" ? e.ip : e;
-  });
-  data.applied =
-    data.enabled === true &&
-    data.whitelist.some(function (ip) {
-      return sameC24(ip, data.currentIp);
-    });
-  return data;
+  return normalize(Number(resp.status) || 0, text);
 }
 
 // 任一侧为 /24 段时按前三段比较，两侧均为精确 IP 时要求全等
@@ -163,13 +234,13 @@ function sameC24(a, b) {
   );
 }
 
-// 只对传输层失败重试：切网瞬间第一发常被掐断，退避后往往就落在已稳定的接口上。
-// 服务端给出的明确答复（含 403 槽位冲突）重试没有意义。
-async function apiCallWithRetry(ctx, token, slot) {
-  let r = await apiCall(ctx, token, slot);
-  for (let attempt = 1; attempt < MAX_ATTEMPTS && r.error && !r.conflict; attempt++) {
+// 只对传输层失败和 5xx 重试：切网瞬间第一发常被掐断，退避后往往就落在已稳定的接口上。
+// 服务端给出的 4xx 明确答复（token 错、槽位冲突）重试没有意义。
+async function apiCallWithRetry(ctx, item) {
+  let r = await apiCall(ctx, item);
+  for (let attempt = 1; attempt < MAX_ATTEMPTS && r.error && !r.final; attempt++) {
     await delay(RETRY_BASE_MS * attempt);
-    r = await apiCall(ctx, token, slot);
+    r = await apiCall(ctx, item);
   }
   return r;
 }
@@ -177,7 +248,15 @@ async function apiCallWithRetry(ctx, token, slot) {
 async function ensure(ctx, item, index, cellular) {
   const kvState = STORE_PREFIX + index;
   const kvHist = STORE_PREFIX + "hist_" + index;
-  const st = await apiCallWithRetry(ctx, item.token, item.slot);
+  if (!item.sid) {
+    return {
+      kvState: kvState,
+      kvHist: kvHist,
+      slot: item.slot,
+      st: { error: "缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或直接粘贴面板里那整条加白链接" },
+    };
+  }
+  const st = await apiCallWithRetry(ctx, item);
   if (st.applied) {
     const hist = readHistory(ctx, kvHist);
     const last = hist.length ? hist[hist.length - 1] : null;
@@ -210,9 +289,15 @@ function describe(ctx, index, c) {
   const st = c.st;
   const pin = c.slot !== null && c.slot !== undefined && c.slot !== "" ? " 📌" + c.slot : "";
   const head = "#" + (index + 1) + pin + " ";
-  if (st.error) return head + "❌ " + st.error;
+  if (st.error) return head + "❌ " + redact(st.error);
   if (st.enabled === false) return head + "⚠️ 防火墙未启用";
-  if (!st.applied) return head + "❌ 加白未生效 " + ((st.whitelist && st.whitelist.length) || 0) + "/" + st.limit;
+  const v6 = st.currentIp && st.currentIp.indexOf(":") !== -1 ? " ⚠️ 服务端看到的是 IPv6 出口" : "";
+  const lim = st.limit !== undefined ? st.limit : "?";
+  if (!st.applied) return head + "❌ 加白未生效 " + ((st.whitelist && st.whitelist.length) || 0) + "/" + lim + v6;
+  if (!st.whitelist) {
+    return head + "✅ 已加白" + (st.currentIp ? " " + st.currentIp : "") + v6 +
+      (st.message ? " · " + redact(st.message) : "");
+  }
 
   const hist = readHistory(ctx, c.kvHist);
   const cellIps = {};
@@ -226,7 +311,7 @@ function describe(ctx, index, c) {
       return ip + slotTag + (cellIps[ip] ? " 📶" : "") + (sameC24(ip, st.currentIp) ? " ←" : "");
     })
     .join("\n    ");
-  return head + "✅ " + st.whitelist.length + "/" + st.limit + "\n    " + ips;
+  return head + "✅ " + st.whitelist.length + "/" + lim + v6 + "\n    " + ips;
 }
 
 export default async function (ctx) {
@@ -235,7 +320,7 @@ export default async function (ctx) {
     ctx.notify({
       title: "po0 防火墙加白",
       subtitle: "未配置 token",
-      body: "模块参数 tokens 填入 pgnfw_ token，多个用英文逗号分割",
+      body: "模块参数 tokens 填入 serviceId:token（如 1467:pgnfw_xxx），多个用英文逗号分割",
     });
     return;
   }

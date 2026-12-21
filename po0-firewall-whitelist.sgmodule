@@ -1,13 +1,14 @@
 #!name=po0 防火墙自动加白
-#!desc=调用 po0 防火墙 API 将本机当前出口 IP 加入白名单。支持多 token（英文逗号分割，对应多台机器），network-changed 事件与每 10 分钟 cron 自动触发，附带手动刷新面板。
+#!desc=调用 po0 防火墙 API（console.po0.io）将本机当前出口 IP 加入白名单。每台机器填一项 serviceId:token（英文逗号分割），network-changed 事件与每 10 分钟 cron 自动触发，附带手动刷新面板。
 #!category=po0
 #!author=reallinzc
 #!arguments=tokens:""
-#!arguments-desc=tokens: po0 防火墙 API token（pgnfw_ 开头），多台机器用英文逗号 , 分割；可选在 token 后加 @槽位（如 pgnfw_xxx@0）钉固定坑位、永不被淘汰
+#!arguments-desc=tokens: 每台机器写成 serviceId:token，如 1467:pgnfw_xxx（两项都在面板加白链接里），多台用英文逗号 , 分割；也可直接粘贴整条加白链接；可选末尾加 @槽位（如 1467:pgnfw_xxx@0）钉固定坑位
 
 [Rule]
 # 加白 API 必须直连，确保 API 看到的是本机真实出口 IP 而不是代理出口
-IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
+# 接口在 Cloudflare 后面，IP 不固定，只能按域名写
+DOMAIN,console.po0.io,DIRECT
 
 [Script]
 po0-fw-cron = type=cron,cronexp="*/10 * * * *",script-path=https://raw.githubusercontent.com/Banezzz/po0fw/main/scripts/po0-firewall-whitelist.js,timeout=60,argument="tokens={{{tokens}}}"

@@ -3,31 +3,45 @@
  * 兼容：Surge / Stash / Shadowrocket / Loon / Quantumult X
  * （Egern 运行模型不同，用独立的 egern/po0-firewall-whitelist.js）
  *
- * POST /api/firewall/<token>/add  把"当前请求源 IP"加入白名单，并回显
- *   {enabled, whitelist:[{ip,slot}], limit, currentIp}。token 走 URL 路径，无需
- *   Authorization 头。服务端对已在白名单的 IP 做幂等处理（重复请求不
- *   重复占坑、不推进淘汰队列），因此这里每次直接无脑请求。
- * 加白粒度为 C 段（/24）：服务端把 whitelist 条目和 currentIp 都归一化成
- *   x.x.x.0/24 回显；同段内换 IP 不产生新写入。脚本用 sameC24() 做匹配，
- *   兼容精确 IP 与 /24 段混杂的新旧格式。
- * 白名单写满后按写入时间先进先出自动淘汰最旧 IP；API 无删除接口。
+ * 接口（2026-12 起，旧的 https://124.221.69.228/api/firewall/<token>/add 已废弃）：
+ *   GET https://console.po0.io/modules/servers/penguin/api/firewall.php
+ *       ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
+ *   把"当前请求源 IP"加入该服务的白名单。
+ *   已实测：必须用 GET。POST 不读 URL 上的参数，会直接回
+ *   400 {"code":400,"message":"serviceId is required"}；token 不对回
+ *   401 {"code":401,"message":"Unauthorized"}。
+ *   未实测：成功时的返回结构。下面的 normalize() 兼容旧格式
+ *   {enabled, whitelist:[{ip,slot}], limit, currentIp}，也兼容外面再包一层
+ *   {code, message, data:{...}}；认不出的格式会把（抹掉 token 的）原文写进脚本日志。
+ *   slot 参数沿用旧语义原样透传，新接口是否支持尚未验证。
+ * 接口挂在 Cloudflare 后面，证书是正常 CA 证书；直连规则必须按域名写，
+ *   不能再用 IP-CIDR。
+ * 加白粒度（旧接口实测）为 C 段（/24）：whitelist 条目和 currentIp 可能被
+ *   归一化成 x.x.x.0/24；脚本用 sameC24() 做匹配，兼容精确 IP 与 /24 段混杂。
+ *
+ * 配置项写法（每台机器一项，英文逗号分割；Shadowrocket 用 |）：
+ *   1467:pgnfw_xxx            serviceId 与 token 用冒号连接（推荐）
+ *   1467:pgnfw_xxx@0          同上，并钉在 0 号槽位
+ *   https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=1467&token=pgnfw_xxx
+ *                             直接粘贴面板给的整条加白链接也行
+ *   pgnfw_xxx                 旧写法，缺 serviceId，运行时会报错提示补上
  *
  * 策略：
- * - 每次直接 POST 上报当前出口 IP，蜂窝与 WiFi/有线同等处理。
- * - 默认 slotless 写入：按 updated_at 触发 LRU 淘汰，被挤出的设备靠自己的
+ * - 每次直接请求上报当前出口 IP，蜂窝与 WiFi/有线同等处理。
+ * - 默认 slotless 写入：写满后按写入时间先进先出淘汰，被挤出的设备靠自己的
  *   cron/事件几分钟内自动补回。
- * - 可选固定槽位：token 后加 @N（如 pgnfw_xxx@0）→ POST .../add?slot=N，
- *   把本机 IP 钉在槽位 N，**永不被 LRU 淘汰**。槽位写入语义：
+ * - 可选固定槽位：@N → 请求带 &slot=N，把本机 IP 钉在槽位 N。旧接口的语义：
  *     · 本机 IP 已在该槽位 → 刷新 updated_at；
  *     · 槽位有旧 IP → 行级顶替，旧 IP 丢弃；
  *     · 本机 IP 已 slotless → 删 slotless 行升级到该槽位；
  *     · 本机 IP 已占用**别的**槽位 → 403 冲突，需先去 UI 删旧槽位（脚本会报 ❌）。
  * - 蜂窝（主接口 pdp_ip*）写入的 IP 仅做 📶 标记，便于面板识别。
+ * - 服务端看到的是 IPv6 出口时标 ⚠️：节点一般按 IPv4 连，白名单里只有 IPv6 不管用。
  *
  * 健壮性（针对 network-changed 场景，切网瞬间隧道会重建并掐断在途连接）：
  * - 每次请求都带 JS 层硬超时，客户端回调不来时也能自行了结；
- * - 传输失败按退避重试，第一发被切网掐断后仍有机会补上；
- * - 每个 token 独立成败，一个卡住不影响另一个的结果上报；
+ * - 传输失败按退避重试，第一发被切网掐断后仍有机会补上；服务端的 4xx 明确答复不重试；
+ * - 每个配置项独立成败，一个卡住不影响另一个的结果上报；
  * - 全链路兜底 catch + watchdog，保证任何路径下都会调用 $done，
  *   绝不静默吊死到被客户端 timeout 杀掉（那样没有任何提示，最难排查）。
  *
@@ -38,8 +52,8 @@
  *   见 apiCall()。Loon 上加白请求强制直连（node: DIRECT），重试也拉得更长，见下方
  *   时序预算与 apiCall()。
  *
- * token 来源（优先级从高到低）：
- * 1. argument: tokens=<pgnfw_xxx>[@槽位],<pgnfw_yyy>（Surge/Loon/Stash 模块参数）
+ * 配置来源（优先级从高到低）：
+ * 1. argument: tokens=<上面的写法>（Surge/Loon/Stash/Shadowrocket 模块参数）
  * 2. 持久化存储 key "po0fw_tokens"（Quantumult X 等不支持参数的客户端，
  *    可用 BoxJs 或一次性脚本写入）
  * 3. 下面的 INLINE_TOKENS 常量（自己维护脚本副本时直接填这里）
@@ -47,7 +61,7 @@
 
 var INLINE_TOKENS = "";
 
-var API_BASE = "https://124.221.69.228/api/firewall/"; // + <token> + "/add"
+var API_URL = "https://console.po0.io/modules/servers/penguin/api/firewall.php";
 var STORE_PREFIX = "po0_fw_";
 var TOKENS_KEY = "po0fw_tokens";
 var HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
@@ -252,6 +266,11 @@ function getArgumentTokens() {
         return String(JSON.parse($argument).tokens || "");
       } catch (e) {}
     }
+    // 配置项里含整条加白链接时，链接自身的 & 会被下面按 & 拆参数时截断：
+    // 这种情况把整串（去掉 notify=）交给 parseItems()，由它按 token= / serviceId= 抽取。
+    if (/token=pgnfw_/.test($argument)) {
+      return $argument.replace(/(^|&)notify=[^&]*/g, "");
+    }
     // Surge/Stash 风格 tokens=xxx&...
     var pairs = $argument.split("&");
     for (var i = 0; i < pairs.length; i++) {
@@ -265,8 +284,8 @@ function getArgumentTokens() {
         }
       }
     }
-    // 直接把整串当 token 填的兜底（如 Loon argument="pgnfw_..."）
-    if ($argument.indexOf("pgnfw_") === 0) return $argument;
+    // 直接把整串当配置项填的兜底（如 Loon argument="1467:pgnfw_..."）
+    if (/^(\d+[:：])?pgnfw_/.test($argument)) return $argument;
   }
   return "";
 }
@@ -338,68 +357,126 @@ function readHistory(key) {
   }
 }
 
-function apiCall(token, slot) {
-  // token 走 URL 路径，命中 /add 即把当前出口 IP 加白；带 slot 则钉固定槽位
-  var url = API_BASE + encodeURIComponent(token) + "/add";
-  if (slot !== null && slot !== undefined && slot !== "") {
-    url += "?slot=" + encodeURIComponent(slot);
+function pick(o, keys) {
+  if (!o || typeof o !== "object") return undefined;
+  for (var i = 0; i < keys.length; i++) {
+    var v = o[keys[i]];
+    if (v !== undefined && v !== null && v !== "") return v;
+  }
+  return undefined;
+}
+
+// 把服务端答复统一成 {applied, enabled, whitelist, slotOf, limit, currentIp, message}
+// 或 {error, final}。final=true 表示服务端已明确拒绝（4xx），重试没有意义。
+function normalize(status, body) {
+  var data = null;
+  try {
+    data = JSON.parse(body);
+  } catch (e) {}
+  var obj = data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  var msg = pick(obj, ["message", "msg", "error"]);
+  var code = obj && typeof obj.code === "number" ? obj.code : null;
+  var failed =
+    status >= 400 ||
+    (code !== null && code >= 400) ||
+    (obj && (obj.success === false || obj.result === "error" || obj.status === "error"));
+
+  if (failed) {
+    var c = status >= 400 ? status : code;
+    var hint = "";
+    if (c === 401) hint = "（serviceId 与 token 对不上，或 token 已在面板重置）";
+    else if (c === 403 && /slot|槽/i.test(String(msg || ""))) hint = "（本机 IP 已在其它槽位，先去面板删掉）";
+    else if (c === 403 && !obj) hint = "（可能被 Cloudflare 拦截，检查是否真的直连）";
+    return {
+      error: "HTTP " + (c || status) + " " + String(msg || String(body || "").slice(0, 80)) + hint,
+      final: !!c && c >= 400 && c < 500,
+      currentIp: pick(obj, ["currentIp", "current_ip"]),
+    };
+  }
+  if (!obj) return { error: "响应不是 JSON（HTTP " + status + "）: " + String(body || "").slice(0, 80) };
+
+  // 兼容 {code, message, data:{...}} 这种外面再包一层的写法
+  var p = obj.data && typeof obj.data === "object" && !Array.isArray(obj.data) ? obj.data : obj;
+  var rawList = Array.isArray(obj.data) ? obj.data : pick(p, ["whitelist", "list", "ips", "items"]);
+  var st = {
+    enabled: pick(p, ["enabled"]),
+    limit: pick(p, ["limit", "max", "maxCount"]),
+    currentIp: pick(p, ["currentIp", "current_ip", "clientIp", "client_ip", "ip"]) ||
+      pick(obj, ["currentIp", "current_ip", "clientIp", "client_ip", "ip"]),
+    message: msg,
+    slotOf: {},
+    whitelist: null,
+  };
+  if (st.currentIp !== undefined) st.currentIp = String(st.currentIp);
+
+  if (Array.isArray(rawList)) {
+    // 元素可能是 {ip, slot} 对象或纯 IP 字符串：记下 ip→slot 再摊平成 IP 数组
+    st.whitelist = rawList
+      .map(function (e) {
+        if (e && typeof e === "object") {
+          var ip = pick(e, ["ip", "cidr", "address"]);
+          if (ip !== undefined && e.slot !== null && e.slot !== undefined) st.slotOf[ip] = e.slot;
+          return ip === undefined ? null : String(ip);
+        }
+        return e === null || e === undefined ? null : String(e);
+      })
+      .filter(function (ip) {
+        return ip !== null;
+      });
+  }
+
+  if (st.enabled === false) {
+    st.applied = false;
+  } else if (st.whitelist && st.currentIp) {
+    st.applied = st.whitelist.some(function (ip) {
+      return sameC24(ip, st.currentIp);
+    });
+  } else {
+    // 没有回显白名单：服务端 2xx 且没说失败，就当已加白
+    st.applied = true;
+  }
+  if (!st.whitelist || !st.currentIp) {
+    // 新接口成功时的返回结构还没实测过，留一份原文方便对照（token 会被 trace 抹掉）
+    trace("unrecognized success body: " + String(body || "").slice(0, 300));
+  }
+  return st;
+}
+
+function apiCall(item) {
+  // 新接口只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
+  var url =
+    API_URL +
+    "?action=add&serviceId=" + encodeURIComponent(item.sid) +
+    "&token=" + encodeURIComponent(item.token);
+  if (item.slot !== null && item.slot !== undefined && item.slot !== "") {
+    url += "&slot=" + encodeURIComponent(item.slot);
   }
   var opts = {
     url: url,
-    headers: { "Content-Type": "application/json" },
-    body: "",
+    headers: { Accept: "application/json" },
     // Loon 的 timeout 单位是毫秒（官方文档默认 5000），其余客户端是秒。
     // 这里直接写 10，在 Loon 上就是 10 毫秒，连 TLS 握手都来不及，每次请求都会"超时"。
     timeout: isLoon ? 10000 : 10, // 认这个字段的客户端会先于 JS 层（12s）超时给出错误
   };
   // Loon 上显式走直连（官方 Script API：node 默认是「当前路由」，即照常匹配规则）。
-  // 插件里那条 IP-CIDR DIRECT 与主配置 / 订阅规则谁先匹配，文档没写；若先命中的规则
+  // 插件里那条 DOMAIN DIRECT 与主配置 / 订阅规则谁先匹配，文档没写；若先命中的规则
   // 指向当前订阅里不存在的策略组，Loon 会退到全局第一个节点，请求就从代理出去：
   // 服务端记下的是代理出口，还可能按先进先出把真实 IP 挤出白名单。
   if (isLoon) opts.node = "DIRECT";
-  return httpRequest("POST", opts).then(function (r) {
+  return httpRequest("GET", opts).then(function (r) {
     if (r.error) return { error: r.error };
-    var data = null;
-    try {
-      data = JSON.parse(r.body);
-    } catch (e) {}
-    // 带槽位写入且本机 IP 已占用别的槽位 → 服务端 403 冲突，需去 UI 删旧槽位
-    if (r.status === 403) {
-      return {
-        error: "槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除",
-        conflict: true,
-        currentIp: data && data.currentIp,
-      };
-    }
-    if (!data) return { error: "响应异常: " + String(r.body).slice(0, 80) };
-    // whitelist 元素为 {ip, slot} 对象（旧版曾是纯 IP 字符串）：记下 ip→slot 再摊平成 IP 数组
-    var raw = Array.isArray(data.whitelist) ? data.whitelist : [];
-    data.slotOf = {};
-    raw.forEach(function (e) {
-      if (e && typeof e === "object" && e.slot !== null && e.slot !== undefined) {
-        data.slotOf[e.ip] = e.slot;
-      }
-    });
-    data.whitelist = raw.map(function (e) {
-      return e && typeof e === "object" ? e.ip : e;
-    });
-    data.applied =
-      data.enabled === true &&
-      data.whitelist.some(function (ip) {
-        return sameC24(ip, data.currentIp);
-      });
-    return data;
+    return normalize(Number(r.status) || 0, r.body);
   });
 }
 
-// 只对传输层失败重试：切网瞬间第一发常被隧道重建掐断，退避后往往就落在
-// 已经稳定的接口上。服务端给出的明确答复（含 403 槽位冲突）重试没有意义。
-function apiCallWithRetry(token, slot, attempt, label) {
-  return apiCall(token, slot).then(function (r) {
+// 只对传输层失败和 5xx 重试：切网瞬间第一发常被隧道重建掐断，退避后往往就落在
+// 已经稳定的接口上。服务端给出的 4xx 明确答复（token 错、槽位冲突）重试没有意义。
+function apiCallWithRetry(item, attempt, label) {
+  return apiCall(item).then(function (r) {
     if (r.error) trace(label + " attempt " + attempt + "/" + MAX_ATTEMPTS + " failed: " + r.error);
-    if (!r.error || r.conflict || attempt >= MAX_ATTEMPTS) return r;
+    if (!r.error || r.final || attempt >= MAX_ATTEMPTS) return r;
     return delay(RETRY_WAITS_MS[attempt - 1]).then(function () {
-      return apiCallWithRetry(token, slot, attempt + 1, label);
+      return apiCallWithRetry(item, attempt + 1, label);
     });
   });
 }
@@ -410,8 +487,15 @@ function ensureWhitelisted(item, index) {
   var cellular = onCellular();
   var ctx = { kvState: kvState, kvHist: kvHist, slot: item.slot };
 
-  // 服务端对重复 IP 幂等，直接请求 /add 即可，无需先查
-  return apiCallWithRetry(item.token, item.slot, 1, "#" + (index + 1)).then(function (st) {
+  // 缺 serviceId 的旧写法：不发请求，直接提示怎么改
+  if (!item.sid) {
+    ctx.st = {
+      error: "缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或直接粘贴面板里那整条加白链接",
+    };
+    return Promise.resolve(ctx);
+  }
+  // 服务端对重复 IP 幂等，直接请求 add 即可，无需先查
+  return apiCallWithRetry(item, 1, "#" + (index + 1)).then(function (st) {
     if (st.applied) {
       var hist = readHistory(kvHist);
       var last = hist.length ? hist[hist.length - 1] : null;
@@ -453,8 +537,15 @@ function describe(index, ctx) {
   var head = "#" + (index + 1) + pin + " ";
   if (st.error) return head + "❌ " + redact(st.error);
   if (st.enabled === false) return head + "⚠️ 防火墙未启用";
+  var v6 = st.currentIp && st.currentIp.indexOf(":") !== -1 ? " ⚠️ 服务端看到的是 IPv6 出口" : "";
   var count = (st.whitelist && st.whitelist.length) || 0;
-  if (!st.applied) return head + "❌ 加白未生效 " + count + "/" + st.limit;
+  var lim = st.limit !== undefined ? st.limit : "?";
+  if (!st.applied) return head + "❌ 加白未生效 " + count + "/" + lim + v6;
+  // 新接口没回显白名单时，只能报"已受理"和服务端看到的出口
+  if (!st.whitelist) {
+    return head + "✅ 已加白" + (st.currentIp ? " " + st.currentIp : "") + v6 +
+      (st.message ? " · " + redact(st.message) : "");
+  }
 
   var hist = readHistory(ctx.kvHist);
   var cellIps = {};
@@ -468,7 +559,7 @@ function describe(index, ctx) {
       return ip + slotTag + (cellIps[ip] ? " 📶" : "") + (sameC24(ip, st.currentIp) ? " ←" : "");
     })
     .join("\n    ");
-  return head + "✅ " + count + "/" + st.limit + "\n    " + ips;
+  return head + "✅ " + count + "/" + lim + v6 + "\n    " + ips;
 }
 
 function report(results) {
@@ -501,22 +592,40 @@ function report(results) {
   finish(title, content, allOk);
 }
 
-// 分隔符兼容 , | ; 、；非 pgnfw_ 开头的段（如未修改的占位提示）直接忽略。
-// 每段可带可选 @槽位 后缀：pgnfw_xxx@0 → 钉槽位 0；无后缀则 slotless。
-var tokens = (getArgumentTokens() || storeRead(TOKENS_KEY) || INLINE_TOKENS || "")
-  .split(/[,|;、\s]+/)
-  .map(function (s) {
-    return s.trim();
-  })
-  .filter(function (s) {
-    return s.indexOf("pgnfw_") === 0;
-  })
-  .map(function (s) {
-    var at = s.indexOf("@");
-    if (at === -1) return { token: s, slot: null };
-    var n = parseInt(s.slice(at + 1), 10);
-    return { token: s.slice(0, at), slot: isNaN(n) ? null : n };
-  });
+// 分隔符兼容 , | ; 、 空白（整条链接里没有这些字符，可以安全切开）。每段三种写法：
+//   1467:pgnfw_xxx[@槽位]   serviceId:token（冒号也认全角）
+//   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条链接
+//   pgnfw_xxx[@槽位]         旧写法，缺 serviceId，sid 为 null，运行时报错提示
+// 认不出的段（如未修改的占位提示）直接忽略。
+function parseItems(raw) {
+  var out = [];
+  String(raw || "")
+    .split(/[,|;、\s]+/)
+    .forEach(function (seg) {
+      seg = seg.trim();
+      if (!seg) return;
+      var sid = null;
+      var token = null;
+      var slot = null;
+      var m = seg.match(/[?&]token=(pgnfw_[0-9A-Za-z]+)/);
+      if (m) {
+        token = m[1];
+        sid = (seg.match(/[?&]serviceId=(\d+)/i) || [])[1] || null;
+        slot = (seg.match(/[?&]slot=(\d+)/) || seg.match(/@(\d+)$/) || [])[1] || null;
+      } else {
+        m = seg.match(/^(?:(\d+)[:：])?(pgnfw_[0-9A-Za-z]+)(?:@(\S*))?$/);
+        if (!m) return;
+        sid = m[1] || null;
+        token = m[2];
+        slot = m[3] || null;
+      }
+      var n = slot === null ? NaN : parseInt(slot, 10);
+      out.push({ sid: sid, token: token, slot: isNaN(n) ? null : n });
+    });
+  return out;
+}
+
+var tokens = parseItems(getArgumentTokens() || storeRead(TOKENS_KEY) || INLINE_TOKENS || "");
 
 trace(
   "start script=" + scriptName() + " client=" + clientName() + " tokens=" + tokens.length +
@@ -524,15 +633,15 @@ trace(
 );
 
 if (tokens.length === 0) {
-  trace("no valid pgnfw_ token found (argument / store key / INLINE_TOKENS)");
+  trace("no valid item found (argument / store key / INLINE_TOKENS)");
   emit(
     "error",
     false,
     "po0 防火墙加白",
     "未配置 token",
-    "模块参数 tokens / 存储 key po0fw_tokens / 脚本内 INLINE_TOKENS 三选一填入 pgnfw_ token"
+    "模块参数 tokens / 存储 key po0fw_tokens / 脚本内 INLINE_TOKENS 三选一填入 serviceId:pgnfw_token（如 1467:pgnfw_xxx）"
   );
-  finish("po0 加白：未配置 token", "请填入 pgnfw_ token，多个用 | 分割", false);
+  finish("po0 加白：未配置 token", "请填入 serviceId:pgnfw_token，多个用逗号分割", false);
 } else {
   // 最后一道防线：上面任何一环出意外时，也要赶在客户端 timeout 杀进程之前
   // 给出可见结果，而不是让用户面对"什么都没发生"。

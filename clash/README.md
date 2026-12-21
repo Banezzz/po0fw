@@ -10,7 +10,7 @@ Clash Verge Rev 和 FlClash 共用 **mihomo（Clash.Meta）** 内核，而 **mih
 
 看到「脚本」两个字先别高兴，都不是 Surge 那个脚本。
 
-好消息是这件事本来就不必在代理客户端里做。整个模块剥掉客户端兼容层之后实质只有一句 `POST /api/firewall/<token>/add`。iOS 上做成 Surge 模块，纯粹是因为 iOS 不给你别的方式跑后台定时任务；Mac / Android / Linux 都有正经的系统调度器。
+好消息是这件事本来就不必在代理客户端里做。整个模块剥掉客户端兼容层之后实质只有一句 `GET https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=<数字>&token=<pgnfw_...>`（2026-12 起的新接口，旧的 `124.221.69.228/api/firewall/<token>/add` 已废弃，迁移说明见[仓库首页](../README.md)）。iOS 上做成 Surge 模块，纯粹是因为 iOS 不给你别的方式跑后台定时任务；Mac / Android / Linux 都有正经的系统调度器。
 
 ## 谁来上报：按 C 段（/24）算账
 
@@ -46,14 +46,16 @@ Clash Verge Rev 和 FlClash 共用 **mihomo（Clash.Meta）** 内核，而 **mih
 
 | 设备 | 配置 | 理由 |
 |---|---|---|
-| **始终在家 WiFi 的那台**（常住的 Windows / Mac / 常开设备）——**只有这一台钉** | `pgnfw_A@0\|pgnfw_B@0` | 家里 WAN 永不被淘汰。这台关机或睡眠也不影响——钉住的行不参与淘汰，只在 WAN IP 真变了时才需要重写 |
-| iPhone | `pgnfw_A\|pgnfw_B`（**不加 @**） | 它会移动，钉了反而把家里 WAN 顶掉 |
-| Android | `pgnfw_A\|pgnfw_B`（**不加 @**） | 同上 |
+| **始终在家 WiFi 的那台**（常住的 Windows / Mac / 常开设备）——**只有这一台钉** | `1467:pgnfw_A@0\|2000:pgnfw_B@0` | 家里 WAN 永不被淘汰。这台关机或睡眠也不影响——钉住的行不参与淘汰，只在 WAN IP 真变了时才需要重写 |
+| iPhone | `1467:pgnfw_A\|2000:pgnfw_B`（**不加 @**） | 它会移动，钉了反而把家里 WAN 顶掉 |
+| Android | `1467:pgnfw_A\|2000:pgnfw_B`（**不加 @**） | 同上 |
 | 笔记本（会带出门的 Mac） | 不加 `@` | 同上，除非它其实从不离开家 |
 
 剩下 4 个 slotless 坑位留给蜂窝、公司、临时网络按 FIFO 轮转；被挤掉的设备几分钟内由自己的定时任务补回，会自愈。
 
-> **如果你之前已经给手机钉了槽位，现在要去掉。** 症状很明确：手机和常住机器同在家里 WiFi 时 IP 相同却钉着不同槽位，服务端会返回 **403 槽位冲突**；而手机一出门，它钉的槽位变成蜂窝 IP，家里 WAN 当场消失，电脑立刻失联。把手机的参数从 `pgnfw_A@0|pgnfw_B@1` 改回 `pgnfw_A|pgnfw_B` 即可。
+> **如果你之前已经给手机钉了槽位，现在要去掉。** 症状很明确：手机和常住机器同在家里 WiFi 时 IP 相同却钉着不同槽位，服务端会返回 **403 槽位冲突**；而手机一出门，它钉的槽位变成蜂窝 IP，家里 WAN 当场消失，电脑立刻失联。把手机的参数从 `1467:pgnfw_A@0|2000:pgnfw_B@1` 改回 `1467:pgnfw_A|2000:pgnfw_B` 即可。
+
+> 上面的 `1467`、`2000` 是 serviceId，换成你自己面板加白链接里 `serviceId=` 后面的数字。槽位（新接口是否仍支持 `slot` 参数尚未实测）沿用旧语义。
 
 > 同一个槽位号在不同 token 上互不干扰（它们是两台机器各自的白名单），所以同一设备在两个 token 上用同一个号最好记。
 
@@ -68,14 +70,14 @@ curl -fsSL -o po0fw.notify.sh https://raw.githubusercontent.com/Banezzz/po0fw/ma
 curl -fsSL -o po0fw.conf      https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.conf.example
 chmod +x po0fw.sh
 
-vi po0fw.conf     # 填 PO0FW_TOKENS
-./po0fw.sh -v     # 先手动跑通，确认没有证书问题
+vi po0fw.conf     # 填 PO0FW_TOKENS="1467:pgnfw_xxx@0"
+./po0fw.sh -v     # 先手动跑通
 
 crontab -e        # 加上：
 # */10 * * * * /opt/po0fw/po0fw.sh
 ```
 
-脚本是 POSIX sh，OpenWrt 的 busybox 也能跑，只额外依赖 `curl`（`--pin` 模式另需 `openssl`）。
+脚本是 POSIX sh，OpenWrt 的 busybox 也能跑，只额外依赖 `curl`（`--pin` 模式另需 `openssl`）。默认带 `curl -4` 强制 IPv4 上报：新接口在 Cloudflare 后面有 IPv6 地址，走 v6 的话加白的是 IPv6 出口。纯 IPv6 网络把 `PO0FW_FORCE_IPV4=0`。
 
 ## macOS（launchd）
 
@@ -90,7 +92,7 @@ curl -fsSL -o po0fw.sh        https://raw.githubusercontent.com/Banezzz/po0fw/ma
 curl -fsSL -o po0fw.notify.sh https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.notify.sh
 curl -fsSL -o po0fw.conf      https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.conf.example
 chmod +x po0fw.sh
-vi po0fw.conf                      # PO0FW_TOKENS="pgnfw_A@0|pgnfw_B@0"
+vi po0fw.conf                      # PO0FW_TOKENS="1467:pgnfw_A@0|2000:pgnfw_B@0"
 ./po0fw.sh -v                      # 先手动跑通
 
 # 2. 装 LaunchAgent（把模板里的 __PO0FW_DIR__ 换成实际绝对路径）
@@ -149,7 +151,7 @@ Clash Verge Rev → **订阅 → 全局扩展配置**（Merge 类型）：
 
 ```yaml
 prepend-rules:
-  - IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
+  - DOMAIN,console.po0.io,DIRECT
 ```
 
 写在这里订阅更新后不会被冲掉。详见下面的「Clash 规则覆写」。
@@ -172,14 +174,16 @@ notepad C:\po0fw\po0fw.json
 这台是常住机器，**加 `@0`** 把家里 WAN 钉死：
 
 ```json
-"tokens": "pgnfw_第一个@0|pgnfw_第二个@0",
+"tokens": "1467:pgnfw_第一个@0|2000:pgnfw_第二个@0",
 ```
+
+每台机器一项 `serviceId:token`，两项都在面板给的加白链接里：`serviceId=` 后面的数字、`token=` 后面的 `pgnfw_` 串。
 
 同时记得**把手机上的 `@槽位` 去掉**，否则会 403 冲突——见上面的「槽位策略」。
 
 ### 第 3 步：先手动跑一次 ⚠️
 
-**别跳过这步直接注册任务**，证书问题就在这里暴露。
+**别跳过这步直接注册任务**，配置写错、规则漏加都在这里暴露。
 
 ```powershell
 cd C:\po0fw
@@ -194,13 +198,11 @@ po0 加白 2/2 · 出口 x.x.x.0/24
 #2 📌0 ✅ 3/5  x.x.x.0/24
 ```
 
-**如果报 SSL / 证书错误**，跑：
+新接口成功时的返回结构还没实测过；如果显示的是 `✅ 已加白` 而不是上面那种带坑位数的格式，属正常，`C:\ProgramData\po0fw\po0fw.log` 里会留一份抹掉 token 的原文。
 
-```powershell
-.\po0fw.ps1 -ShowPin
-```
+**如果报 SSL / 证书错误**：新接口的证书是 Cloudflare 签发的正常证书，正常不会出错。多半是公司网络或杀毒软件在做 HTTPS 拦截，或者 `po0fw.json` 里还留着旧的 `"tls": "pinned"`，改回 `"strict"`。
 
-它会打印 `"tls"` 和 `"pin"` 两行，把这两行替换进 `po0fw.json`，然后重跑第 3 步。
+> **没有强制 IPv4。** .NET 的 `HttpWebRequest` 没法可靠地指定地址族，网络有 IPv6 时服务端可能记下 IPv6 出口，结果里会标 `⚠️ 服务端看到的是 IPv6 出口`。遇到了就在这台机器的网卡上关掉 IPv6。
 
 ### 第 4 步：注册计划任务
 
@@ -259,25 +261,19 @@ Unregister-ScheduledTask -TaskName 'po0fw-whitelist' -Confirm:$false
 
 > **证书指纹在两个平台上不通用。** `po0fw.ps1 -ShowPin` 输出的是**整张证书的 SHA-256**，而 `po0fw.sh --pin` 输出的是 **SPKI 公钥指纹**。安全效果一样（都能挡中间人），但值不同，别互相复制。原因是导出 SPKI 的 API 在 .NET Framework 4.x 上不存在，PowerShell 5.1 用不了。
 
-## TLS 三档（裸 IP 的 HTTPS 一定会碰到）
+## TLS：用默认的 strict
 
-先探一下：
+新接口 `console.po0.io` 在 Cloudflare 后面，证书能过正常校验，**保持 `strict`**（默认值）即可。
+
+- **以前为裸 IP 配过 `pinned` 的，改回 `strict`。** Cloudflare 会轮换证书，钉住的指纹迟早对不上，到时候所有请求一起失败。`--pin` / `-ShowPin` 这两个开关还留着，但新接口不建议用。
+- **不要用 `insecure`。** token 在 URL 里，关掉校验等于把 token 交给中间人。
+
+验证（这条带的是无效 token，返回 401 就说明网络和证书都通）：
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code}\n' https://124.221.69.228/
+curl -sS -w ' [%{http_code}]\n' 'https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=1&token=pgnfw_test'
+# {"code":401,"message":"Unauthorized"} [401]
 ```
-
-| 结果 | 用哪档 | 配置 |
-|---|---|---|
-| 正常返回状态码 | `strict` | 保持默认，什么都不用改 |
-| 报证书错误 | **`pinned`（推荐）** | 跑 `./po0fw.sh --pin`，把打印出来的两行贴进 `po0fw.conf` |
-| pinned 也不行 | `insecure` | `PO0FW_TLS="insecure"` |
-
-**为什么推荐 pinned**：`--pin` 会取服务端证书的公钥算 SHA-256 指纹，之后每次连接都校验这个指纹。自签证书过不了 CA 链校验，但钉住公钥同样能挡住中间人。
-
-**为什么 `insecure` 是下策**：token 是放在 **URL 路径**里的（`/api/firewall/<token>/add`），关掉校验等于把 token 拱手交给中间人。真要用的话，至少别在公共 WiFi 上跑。
-
-> 服务端换证书后 pinned 的指纹会失效，重新跑一次 `--pin` 即可。
 
 ## Clash 规则覆写（只有自己要上报的机器才需要）
 
@@ -285,11 +281,13 @@ TUN / VPN 模式下所有流量都进 mihomo，`curl --noproxy` **绕不过去**
 
 ```yaml
 prepend-rules:
-  - IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
+  - DOMAIN,console.po0.io,DIRECT
 ```
 
 - **Clash Verge Rev**：订阅 → 「全局扩展配置」（Merge 类型）→ 粘进去。写在这里订阅更新后不会被冲掉。
-- **FlClash**：设置 → 覆写 → 规则，直接追加那条 `IP-CIDR` 规则（不用 `prepend-rules` 这层包装）。
+- **FlClash**：设置 → 覆写 → 规则，直接追加那条 `DOMAIN` 规则（不用 `prepend-rules` 这层包装）。
+
+> 加白接口 2026-12 起换成了 `console.po0.io`（Cloudflare 后面，IP 不固定），所以只能按域名写。以前加的 `IP-CIDR,124.221.69.228/32,DIRECT,no-resolve` 已经没用，删掉换成上面这条。
 
 完整片段见 [`override.yaml`](./override.yaml)。
 
@@ -308,7 +306,7 @@ prepend-rules:
 
 两种都**必须**先在 FlClash 里加那条 DIRECT 规则（见下方「别忘了覆写规则」），否则服务端看到的是代理出口。
 
-### 方案一：只用 MacroDroid 直接 POST（最省事，实测在用）
+### 方案一：只用 MacroDroid 直接发请求（最省事，实测在用）
 
 #### 触发器
 
@@ -321,30 +319,32 @@ prepend-rules:
 
 #### 动作：分三轮发
 
-每个 token 一条「HTTP 请求」，方法 **POST**，URL：
+每个 token 一条「HTTP 请求」，方法 **GET**（2026-12 起，旧的 POST 写法会被回 `400 serviceId is required`），URL 就是面板给的那条加白链接：
 
 ```
-https://124.221.69.228/api/firewall/<你的 token>/add
+https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=<数字>&token=<你的 token>
 ```
+
+> **从旧配置迁移**：每条 HTTP 请求都要改两处：方法从 POST 改成 GET，URL 换成上面这条。另外 FlClash 里的直连规则也要换，见下方「别忘了覆写规则」。
 
 把这一组请求重复三轮，中间用「等待」隔开（N 个 token 就是 3N 条请求）：
 
 | # | 动作 |
 |---|---|
 | 1 | 等待 8 秒 |
-| 2 | HTTP 请求（POST）× N，每个 token 一条 |
+| 2 | HTTP 请求（GET）× N，每个 token 一条 |
 | 3 | 等待 30 秒 |
-| 4 | HTTP 请求（POST）× N |
+| 4 | HTTP 请求（GET）× N |
 | 5 | 等待 2 分钟 |
-| 6 | HTTP 请求（POST）× N |
+| 6 | HTTP 请求（GET）× N |
 
 **为什么要分三轮。** 触发器多只能保证「哪种网络事件都会触发」，但它们几乎在同一秒触发、等同样的 8 秒、同时发出，所有请求落在同一个时刻。出门那一下，切网后第 8 秒网络不一定通：WiFi 拖着没断干净、蜂窝刚连上、FlClash 还在把直连切到新网卡。这时请求是秒失败的，而 MacroDroid 的 HTTP 请求失败了不重试、也不提示，于是整批静默失败，要等下一次定时。分三轮把机会摊到切网后约 8 秒、40 秒、2.5 分钟，任何一轮打通就行。
 
 **要点：**
 
-- URL 结尾必须是 `/add`。列表里长 URL 会折行，点进去逐字核对。
-- SSL 相关选项**保持默认**，不要勾「忽略 SSL 错误」之类的选项。这个 API 的证书能通过正常校验：Windows 的 .NET、Termux 的 curl 用严格校验都通过，MacroDroid 用默认设置也能发成功。
-- 手机不要加 `?slot=`，理由见「槽位策略」。
+- URL 里 `action=add`、`serviceId=`、`token=` 三个参数缺一不可。列表里长 URL 会折行，点进去逐字核对。
+- SSL 相关选项**保持默认**，不要勾「忽略 SSL 错误」之类的选项。新接口是 Cloudflare 签发的正常证书。
+- 手机不要加 `&slot=`，理由见「槽位策略」。
 - MacroDroid 电池设「无限制」，允许自启动 / 后台运行，并在最近任务里锁住。这套方案只靠 MacroDroid 一个 APP，它被系统杀掉就什么都不会发。
 
 #### 验证
@@ -391,7 +391,7 @@ termux-battery-status
 
 #### 第 1 步：装 + 配 + 验证（一段粘贴）
 
-**先关掉 WiFi 切到移动数据再跑**，这样才能看到蜂窝的出口 IP。把两处 `pgnfw_你的第N个` 换成真 token，整段粘进 Termux：
+**先关掉 WiFi 切到移动数据再跑**，这样才能看到蜂窝的出口 IP。把两处 `serviceId:pgnfw_你的第N个` 换成真值（如 `1467:pgnfw_xxx`），整段粘进 Termux：
 
 ```sh
 pkg update -y && pkg upgrade -y && pkg install -y curl termux-api
@@ -399,7 +399,7 @@ curl -fsSL -o ~/po0fw.sh        https://raw.githubusercontent.com/Banezzz/po0fw/
 curl -fsSL -o ~/po0fw.notify.sh https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.notify.sh
 chmod +x ~/po0fw.sh
 cat > ~/po0fw.conf <<'EOF'
-PO0FW_TOKENS="pgnfw_你的第一个|pgnfw_你的第二个"
+PO0FW_TOKENS="1467:pgnfw_你的第一个|2000:pgnfw_你的第二个"
 PO0FW_TLS="strict"
 PO0FW_NOTIFY="change"
 EOF
@@ -513,7 +513,7 @@ cat ~/.po0fw/cron.err   # 应为空
 
 想立刻确认 cron 真在跑，把周期临时改成 `* * * * *`（每分钟），等两分钟看 `cron.err`，确认无误再改回 `*/15`。
 
-> **更正**：本节旧版写过「不要让 MacroDroid 自己发 HTTP，裸 IP 的证书它过不去，只能勾忽略 SSL 错误」。这是错的：这个 API 的证书能通过正常校验，MacroDroid 用默认 SSL 设置就能发成功，见方案一。
+> **更正**：本节旧版写过「不要让 MacroDroid 自己发 HTTP，裸 IP 的证书它过不去，只能勾忽略 SSL 错误」。这是错的：旧接口的证书就能通过正常校验，新接口 `console.po0.io` 是 Cloudflare 签发的正常证书，更没问题。MacroDroid 用默认 SSL 设置就能发成功，见方案一。
 
 ### 系统通知（Android 方案二）
 
@@ -552,11 +552,14 @@ Get-Content C:\ProgramData\po0fw\po0fw.log -Tail 20 -Wait
 
 | 现象 | 多半是 |
 |---|---|
-| 请求超时 / 不可达 | API 不可达。**若这台机器跑着 Clash 且开了 TUN，最常见的原因是漏了 DIRECT 规则**，见「Clash 规则覆写」 |
-| SSL / 证书错误 | 见「TLS 三档」——先试 `pinned` |
+| 请求超时 / 不可达 | API 不可达。**若这台机器跑着 Clash 且开了 TUN，最常见的原因是漏了 DIRECT 规则，或者还是旧的 `IP-CIDR,124.221.69.228` 那条**，见「Clash 规则覆写」 |
+| SSL / 证书错误 | 新接口证书正常。检查配置里是否还留着旧的 `pinned`，改回 `strict`；或者网络在做 HTTPS 拦截 |
 | `加白未生效` | 请求通了但没写进白名单，检查服务端防火墙是否启用 |
 | `槽位冲突` / HTTP 403 | 本机 IP 已占用别的槽位——多半是**多台设备都钉了槽位**，见「槽位策略」 |
-| HTTP 401 / 404 | token 错了 |
+| HTTP 401 | serviceId 与 token 对不上，或 token 已在面板重置 |
+| HTTP 400 `serviceId is required` | 用了 POST，或 URL 里漏了 `serviceId=`。新接口只认 GET |
+| `缺 serviceId` | 配置还是旧写法 `pgnfw_xxx`，改成 `1467:pgnfw_xxx` |
+| `⚠️ 服务端看到的是 IPv6 出口` | 请求走了 IPv6。shell 版默认已强制 IPv4；Windows / 手机上关掉 IPv6 |
 
 ### 按平台
 

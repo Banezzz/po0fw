@@ -165,14 +165,16 @@ footer{
 <div class="features">
   <div class="feature"><div class="icon">📱</div><h3>手机 + 电脑</h3><p>Surge / Loon / Stash / Shadowrocket / Egern / Quantumult X 一键装模块；Clash 系用系统调度器，macOS / Windows / Android 都能报。</p></div>
   <div class="feature"><div class="icon">⚡</div><h3>即时 + 兜底</h3><p>切换网络瞬间通过 network-changed 事件触发，每 10 分钟 cron 兜底捕捉纯 IP 变更。</p></div>
-  <div class="feature"><div class="icon">🎯</div><h3>无脑 POST</h3><p>每次直接上报出口 IP，服务端对重复 IP 幂等去重。写满按写入时间自动淘汰最旧 IP。</p></div>
+  <div class="feature"><div class="icon">🎯</div><h3>无脑上报</h3><p>每次直接上报出口 IP，服务端对重复 IP 幂等去重。写满按写入时间自动淘汰最旧 IP。</p></div>
   <div class="feature"><div class="icon">🔄</div><h3>自动自愈</h3><p>被 FIFO 淘汰挤出白名单的设备，由自己的 cron / 切网事件在几分钟内自动补回。</p></div>
 </div>
 
 <section id="install">
   <h2>快速开始</h2>
 
-  <h3>1. 获取 token</h3>
+  <div class="tip warn"><strong>⚠️ 2026-12 加白接口已迁移。</strong>旧接口 <code>124.221.69.228/api/firewall/&lt;token&gt;/add</code> 已废弃，新接口在 <code>console.po0.io</code>。老用户要做三件事：① 把参数里每个 <code>pgnfw_xxx</code> 改成 <code class="tok">serviceId:pgnfw_xxx</code>（见下方第 1 步）；② 自己手写过直连规则的，把 <code>IP-CIDR,124.221.69.228/32</code> 换成 <code>DOMAIN,console.po0.io,DIRECT</code>；③ MacroDroid 的 HTTP 请求从 POST 改成 GET。模块 / 插件本身会自动更新。</div>
+
+  <h3>1. 获取 serviceId 与 token</h3>
   <p>在 po0 控制台的机器详情页，找到「防火墙」卡片，点 <strong>复制添加脚本</strong>（<em>不是</em>「添加当前 IP」）：</p>
   <div class="mock">
     <div class="mock-card">
@@ -191,11 +193,11 @@ footer{
       <div class="mock-add">🛡 添加当前 IP</div>
     </div>
   </div>
-  <p>加白接口形如下面这段，你的 token 就是 URL 路径里 <code>pgnfw_</code> 开头的那一整串：</p>
-  <pre><code>curl -X POST https://124.221.69.228/api/firewall/<span class="tok">pgnfw_你复制到的这一整串</span>/add</code></pre>
-  <p>把 <code class="tok">pgnfw_…</code> 那一整串提取出来就是本机 token。一台机器对应一个 token，多个 token 用<strong>英文逗号</strong>分割。</p>
+  <p>加白链接形如下面这段，要用到其中两项：<code>serviceId=</code> 后面的数字，和 <code>token=</code> 后面 <code>pgnfw_</code> 开头的那一整串：</p>
+  <pre><code>https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;serviceId=<span class="tok">1467</span>&amp;token=<span class="tok">pgnfw_你复制到的这一整串</span></code></pre>
+  <p>用冒号连起来，写成 <code class="tok">1467:pgnfw_…</code>，就是这台机器的配置项；嫌麻烦也可以直接把整条链接粘进参数里，脚本会自己拆。一台机器一项，多台用<strong>英文逗号</strong>分割（Shadowrocket 用 <code>|</code>）。</p>
   <div class="tip warn"><strong>🔑 token = 该机器的加白凭证</strong>，请妥善保管、不要公开分享。它只需填进你自己的客户端配置。</div>
-  <div class="tip"><strong>进阶：固定槽位</strong>。默认加白按最近使用时间自动淘汰最旧 IP。若想让某台机器（如家宽出口）常驻不被淘汰，在它的 token 后加 <code>@槽位号</code>，例如 <code class="tok">pgnfw_你的token@0</code>——脚本会请求 <code>…/add?slot=0</code> 把它钉在 0 号槽位。注意每个 IP 只能占一个槽位，换槽前需先在面板删掉旧槽位。</div>
+  <div class="tip"><strong>进阶：固定槽位</strong>。默认加白按最近使用时间自动淘汰最旧 IP。若想让某台机器（如家宽出口）常驻不被淘汰，在它的配置项后加 <code>@槽位号</code>，例如 <code class="tok">1467:pgnfw_你的token@0</code>——脚本会在请求里带上 <code>&amp;slot=0</code> 把它钉在 0 号槽位。注意每个 IP 只能占一个槽位，换槽前需先在面板删掉旧槽位。（新接口是否仍支持槽位尚未实测。）</div>
 
   <h3>2. 选择你的客户端安装</h3>
   <div class="clients">
@@ -209,7 +211,7 @@ footer{
         <a class="btn brand" href="surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FBanezzz%2Fpo0fw%2Fmain%2Fpo0-firewall-whitelist.sgmodule">一键安装</a>
         <button class="copy" data-url="https://raw.githubusercontent.com/Banezzz/po0fw/main/po0-firewall-whitelist.sgmodule">复制链接</button>
       </div>
-      <p class="note">安装时在模块参数 <code>tokens</code> 填入 token。首页自带手动刷新面板。</p>
+      <p class="note">安装时在模块参数 <code>tokens</code> 填入 <code>serviceId:token</code>。首页自带手动刷新面板。</p>
     </div>
 
     <div class="client">
@@ -221,7 +223,7 @@ footer{
         <a class="btn brand" href="loon://import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FBanezzz%2Fpo0fw%2Fmain%2Floon%2Fpo0-firewall-whitelist.plugin">一键安装</a>
         <button class="copy" data-url="https://raw.githubusercontent.com/Banezzz/po0fw/main/loon/po0-firewall-whitelist.plugin">复制链接</button>
       </div>
-      <p class="note">安装后进插件设置，在 <code>API tokens</code> 输入框填入 token。Loon 无面板，可在「脚本」列表手动执行 cron 脚本立即加白。</p>
+      <p class="note">安装后进插件设置，在 <code>API tokens</code> 输入框填入 <code>serviceId:token</code>。Loon 无面板，可在「脚本」列表手动执行 cron 脚本立即加白。</p>
     </div>
 
     <div class="client">
@@ -244,7 +246,7 @@ footer{
       <div class="install">
         <button class="copy" style="flex:1" data-url="https://raw.githubusercontent.com/Banezzz/po0fw/main/quantumultx/po0-firewall-whitelist.snippet">复制片段链接</button>
       </div>
-      <p class="note">QX 无法远程订阅定时任务，需手动装：打开 QX 配置文件，把片段里的任务行加进 <code>[task_local]</code>；可选把 <code>ip-cidr, 124.221.69.228/32, direct, no-resolve</code> 加进 <code>[filter_local]</code>。QX 不支持脚本参数：用 BoxJs 给 key <code>po0fw_tokens</code> 写入 token，或本地脚本改 <code>INLINE_TOKENS</code>。</p>
+      <p class="note">QX 无法远程订阅定时任务，需手动装：打开 QX 配置文件，把片段里的任务行加进 <code>[task_local]</code>；可选把 <code>host, console.po0.io, direct</code> 加进 <code>[filter_local]</code>（旧的 <code>ip-cidr, 124.221.69.228/32</code> 那行可以删了）。QX 不支持脚本参数：用 BoxJs 给 key <code>po0fw_tokens</code> 写入 <code>serviceId:token</code>，或本地脚本改 <code>INLINE_TOKENS</code>。</p>
     </div>
 
     <div class="client">
@@ -256,7 +258,7 @@ footer{
         <a class="btn brand" href="shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FBanezzz%2Fpo0fw%2Fmain%2Fshadowrocket%2Fpo0-firewall-whitelist.srmodule">一键安装</a>
         <button class="copy" data-url="https://raw.githubusercontent.com/Banezzz/po0fw/main/shadowrocket/po0-firewall-whitelist.srmodule">复制链接</button>
       </div>
-      <p class="note">装好后<strong>点击模块 → 编辑参数</strong>，把 tokens 换成你的 token（多台机器用 <code>|</code> 分割）。手动装：配置 → 模块 → 右上角 + → 粘贴链接。</p>
+      <p class="note">装好后<strong>点击模块 → 编辑参数</strong>，把 tokens 换成你的 <code>serviceId:token</code>（多台机器用 <code>|</code> 分割）。手动装：配置 → 模块 → 右上角 + → 粘贴链接。</p>
     </div>
 
     <div class="client">
@@ -268,7 +270,7 @@ footer{
         <a class="btn brand" href="egern:/modules/new?url=https%3A%2F%2Fraw.githubusercontent.com%2FBanezzz%2Fpo0fw%2Fmain%2Fegern%2Fpo0-firewall-whitelist.yaml">一键安装</a>
         <button class="copy" data-url="https://raw.githubusercontent.com/Banezzz/po0fw/main/egern/po0-firewall-whitelist.yaml">复制链接</button>
       </div>
-      <p class="note">安装后在模块参数 <code>tokens</code> 填入 token（多台机器用英文逗号分割）。每 10 分钟及网络变化时自动加白。</p>
+      <p class="note">安装后在模块参数 <code>tokens</code> 填入 <code>serviceId:token</code>（多台机器用英文逗号分割）。每 10 分钟及网络变化时自动加白。</p>
     </div>
 
     <div class="client">
@@ -286,12 +288,12 @@ footer{
     <div class="client">
       <div class="head">
         <span class="badge emoji" aria-hidden="true">🤖</span>
-        <div><b>Android · FlClash</b><span>MacroDroid 直接 POST / Termux 上报</span></div>
+        <div><b>Android · FlClash</b><span>MacroDroid 直接发请求 / Termux 上报</span></div>
       </div>
       <div class="install">
         <a class="btn brand" href="#clash-android">打开安卓指南</a>
       </div>
-      <p class="note">蜂窝出口家里那台覆盖不了。最省事：只装 MacroDroid，切网和每 10 分钟直接 POST，分三轮发。想要「变了才弹」的通知：Termux 跑同一份脚本，MacroDroid 只负责切网时喊它。</p>
+      <p class="note">蜂窝出口家里那台覆盖不了。最省事：只装 MacroDroid，切网和每 10 分钟直接发 GET 请求，分三轮发。想要「变了才弹」的通知：Termux 跑同一份脚本，MacroDroid 只负责切网时喊它。</p>
     </div>
 
   </div>
@@ -317,13 +319,14 @@ footer{
 
 <section id="clash">
   <h2>Clash 系 · Mac / Windows / Android</h2>
-  <p><strong>做不成模块。</strong> Clash Verge Rev 和 FlClash 共用 mihomo 内核，没有 cron / 网络变化脚本这个插孔。改由系统调度器跑同一句 <code>POST /api/firewall/&lt;token&gt;/add</code>。服务端按 C 段（/24）加白，<strong>同一个出口只需一台设备上报</strong>。</p>
+  <p><strong>做不成模块。</strong> Clash Verge Rev 和 FlClash 共用 mihomo 内核，没有 cron / 网络变化脚本这个插孔。改由系统调度器跑同一句 <code>GET …/firewall.php?action=add&amp;serviceId=…&amp;token=…</code>。服务端按 C 段（/24）加白（旧接口实测），<strong>同一个出口只需一台设备上报</strong>。</p>
   <div class="tip warn"><strong>TUN 开着时必须先加 DIRECT。</strong> 系统流量全进 mihomo，<code>curl --noproxy</code> 绕不开。漏了这一步脚本会显示成功，但服务端看到的是代理出口 IP，等于白加。</div>
   <pre><code>prepend-rules:
-  - IP-CIDR,124.221.69.228/32,DIRECT,no-resolve</code></pre>
+  - DOMAIN,console.po0.io,DIRECT</code></pre>
+  <p>加白接口在 Cloudflare 后面、IP 不固定，只能按域名写。以前加的 <code>IP-CIDR,124.221.69.228/32,DIRECT,no-resolve</code> 已经没用，换成上面这条。</p>
   <ul>
-    <li><strong>Clash Verge Rev</strong>：订阅 → 全局扩展配置（Merge）→ 粘进去。写在这里订阅更新冲不掉。Verge 2.x 若当前是 <code>mode: global</code>，规则本身不走，还要让脚本/TUN 把这个 IP 排除出隧道（macOS 安装说明里有）。</li>
-    <li><strong>FlClash</strong>：设置 → 覆写 → 规则，直接追加那条 <code>IP-CIDR</code>（不用 <code>prepend-rules</code> 包装）。</li>
+    <li><strong>Clash Verge Rev</strong>：订阅 → 全局扩展配置（Merge）→ 粘进去。写在这里订阅更新冲不掉。若当前是 <code>mode: global</code>，规则整个不生效，这条也白加，要切回 <code>rule</code> 模式。</li>
+    <li><strong>FlClash</strong>：设置 → 覆写 → 规则，直接追加那条 <code>DOMAIN</code> 规则（不用 <code>prepend-rules</code> 包装）。</li>
   </ul>
   <p>会出门的笔记本 / 手机<strong>不要加 <code>@槽位</code></strong>。白名单只有 5 个坑，只让一台始终在家的设备钉槽；出门设备钉了，家里 WAN 会被挤掉。</p>
   <p>通知默认打开，跟 Shadowrocket 同一套：<strong>只在出口 IP 或加白状态变了才弹</strong>，例行定时保持安静。标题是 <code>po0 防火墙加白</code>。</p>
@@ -334,13 +337,13 @@ curl -fsSL -o po0fw.sh        https://raw.githubusercontent.com/Banezzz/po0fw/ma
 curl -fsSL -o po0fw.notify.sh https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.notify.sh
 curl -fsSL -o po0fw.conf      https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.conf.example
 chmod +x po0fw.sh
-# 编辑 po0fw.conf，填 PO0FW_TOKENS（出门的本子不要加 @）
+# 编辑 po0fw.conf，填 PO0FW_TOKENS="1467:pgnfw_xxx"（出门的本子不要加 @）
 ./po0fw.sh -v
 
 curl -fsSL https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/com.po0fw.whitelist.plist \
   | sed "s|__PO0FW_DIR__|$HOME/.po0fw|g" &gt; ~/Library/LaunchAgents/com.po0fw.whitelist.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.po0fw.whitelist.plist</code></pre>
-  <p>登录立刻跑、每 10 分钟、切 WiFi / 换 DHCP 自动触发。睡眠期间不跑，唤醒后补一次。证书报错就 <code>./po0fw.sh --pin</code>，把两行贴进 <code>po0fw.conf</code>。</p>
+  <p>登录立刻跑、每 10 分钟、切 WiFi / 换 DHCP 自动触发。睡眠期间不跑，唤醒后补一次。默认 <code>curl -4</code> 强制 IPv4 上报。新接口证书正常，<code>PO0FW_TLS</code> 保持 <code>strict</code>；以前配过 <code>pinned</code> 的改回来。</p>
 
   <h3 id="clash-win">Windows（任务计划程序）</h3>
   <p>用管理员 PowerShell。常住家里的那台加 <code>@0</code> 钉槽。</p>
@@ -348,25 +351,25 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.po0fw.whitelist.plis
 irm https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.ps1          -OutFile po0fw.ps1
 irm https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.json.example -OutFile po0fw.json
 irm https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw-task.xml     -OutFile po0fw-task.xml
-notepad C:\po0fw\po0fw.json          # tokens 填 pgnfw_A@0|pgnfw_B@0
-.\po0fw.ps1 -Show                    # 先手动跑通；证书错就 -ShowPin
+notepad C:\po0fw\po0fw.json          # tokens 填 1467:pgnfw_A@0|2000:pgnfw_B@0
+.\po0fw.ps1 -Show                    # 先手动跑通
 $xml = (Get-Content C:\po0fw\po0fw-task.xml -Raw) -replace '__PO0FW_DIR__', 'C:\po0fw'
 Register-ScheduledTask -TaskName 'po0fw-whitelist' -Xml $xml -Force</code></pre>
   <p>任务每 10 分钟 + 开机 + 网络已连接。以 SYSTEM 跑，不闪黑框；通知会走 <code>msg.exe</code> 会话消息（toast 到不了当前用户）。<code>notify</code> 默认 <code>change</code>。</p>
 
   <h3 id="clash-android">Android（FlClash）</h3>
-  <p>蜂窝出口家里那台覆盖不了，手机要自己报。两种做法二选一：<strong>方案一</strong>只装 MacroDroid，直接 POST，最省事但没有通知；<strong>方案二</strong> Termux 跑脚本上报（有「变了才弹」的通知、有日志），MacroDroid 只负责切网时把脚本喊起来。两种都必须先在 FlClash 覆写里加那条 <code>IP-CIDR,124.221.69.228/32,DIRECT,no-resolve</code>。</p>
+  <p>蜂窝出口家里那台覆盖不了，手机要自己报。两种做法二选一：<strong>方案一</strong>只装 MacroDroid，直接发 GET 请求，最省事但没有通知；<strong>方案二</strong> Termux 跑脚本上报（有「变了才弹」的通知、有日志），MacroDroid 只负责切网时把脚本喊起来。两种都必须先在 FlClash 覆写里加那条 <code>DOMAIN,console.po0.io,DIRECT</code>（旧的 <code>IP-CIDR,124.221.69.228/32</code> 已经没用）。</p>
 
-  <h3>方案一：只用 MacroDroid 直接 POST</h3>
+  <h3>方案一：只用 MacroDroid 直接发请求</h3>
   <p><strong>触发器</strong>（实测配置的中文名，多放几个不怕，服务端对重复 IP 幂等）：IP地址更改、网络可用、启用 / 禁用 Wi-Fi、网络已连接 / 断开网络连接（选你家 WiFi 的 SSID），再加一个<strong>固定时间间隔 → 10 分钟</strong>兜底。</p>
-  <p><strong>动作</strong>：每个 token 一条「HTTP 请求」，方法 POST，URL 为 <code>https://124.221.69.228/api/firewall/&lt;token&gt;/add</code>。把这一组<strong>重复三轮</strong>：</p>
+  <p><strong>动作</strong>：每个 token 一条「HTTP 请求」，方法 <strong>GET</strong>，URL 就是面板给的加白链接 <code>https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;serviceId=&lt;数字&gt;&amp;token=&lt;token&gt;</code>。<strong>老配置要把 POST 改成 GET</strong>，否则会被回 <code>400 serviceId is required</code>。把这一组<strong>重复三轮</strong>：</p>
   <ol class="steps">
-    <li>等待 8 秒 → 每个 token 一条 POST</li>
-    <li>等待 30 秒 → 每个 token 一条 POST</li>
-    <li>等待 2 分钟 → 每个 token 一条 POST</li>
+    <li>等待 8 秒 → 每个 token 一条 GET</li>
+    <li>等待 30 秒 → 每个 token 一条 GET</li>
+    <li>等待 2 分钟 → 每个 token 一条 GET</li>
   </ol>
   <div class="tip"><strong>为什么分三轮：</strong>触发器再多，也是同一秒触发、同一时刻发。切网后第 8 秒网络常常还没通，请求秒失败，而 MacroDroid 的 HTTP 请求不重试、不提示，整批静默失败。分三轮把机会摊到约 8 秒、40 秒、2.5 分钟。</div>
-  <p>SSL 选项<strong>保持默认</strong>，不要勾「忽略 SSL 错误」：这个 API 的证书能通过正常校验。MacroDroid 电池设「无限制」、允许自启动——这套只靠它一个 APP。验证：关 WiFi 等 3 分钟，po0 面板里应出现运营商蜂窝的网段。</p>
+  <p>SSL 选项<strong>保持默认</strong>，不要勾「忽略 SSL 错误」：新接口是 Cloudflare 签发的正常证书。MacroDroid 电池设「无限制」、允许自启动——这套只靠它一个 APP。验证：关 WiFi 等 3 分钟，po0 面板里应出现运营商蜂窝的网段。</p>
 
   <h3>方案二：Termux 上报 + MacroDroid 切网</h3>
   <p>上报和通知放在 Termux 的 <code>po0fw.sh</code> 里（自带重试，通知跟 Shadowrocket 一样：变了才弹）。<strong>MacroDroid 只负责切网时把脚本喊起来</strong>——全程在 APP 里点，不用写代码。</p>
@@ -384,13 +387,13 @@ Register-ScheduledTask -TaskName 'po0fw-whitelist' -Xml $xml -Force</code></pre>
   <div class="tip warn">三个 Termux APP 签名必须一致。混装的话 <code>termux-*</code> 命令会<strong>静默卡住、零报错</strong>。先验 <code>termux-battery-status</code>，打出 JSON 才算通。</div>
 
   <h3>第 1 步：Termux 一段粘贴</h3>
-  <p><strong>先关 WiFi 切到移动数据</strong>，才能看到蜂窝出口。把 token 换掉，整段粘进 Termux。手机不要加 <code>@槽位</code>。</p>
+  <p><strong>先关 WiFi 切到移动数据</strong>，才能看到蜂窝出口。把 <code>serviceId:token</code> 换成你的，整段粘进 Termux。手机不要加 <code>@槽位</code>。</p>
   <pre><code>pkg update -y &amp;&amp; pkg upgrade -y &amp;&amp; pkg install -y curl termux-api
 curl -fsSL -o ~/po0fw.sh        https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.sh
 curl -fsSL -o ~/po0fw.notify.sh https://raw.githubusercontent.com/Banezzz/po0fw/main/clash/po0fw.notify.sh
 chmod +x ~/po0fw.sh
 cat &gt; ~/po0fw.conf &lt;&lt;'EOF'
-PO0FW_TOKENS="pgnfw_你的第一个|pgnfw_你的第二个"
+PO0FW_TOKENS="1467:pgnfw_你的第一个|2000:pgnfw_你的第二个"
 PO0FW_TLS="strict"
 PO0FW_NOTIFY="change"
 EOF
@@ -437,8 +440,8 @@ termux-reload-settings</code></pre>
 <section>
   <h2>设计说明</h2>
   <ul>
-    <li><strong>无脑 POST</strong>：每次直接 POST 上报当前出口 IP，服务端对已在白名单的 IP 做幂等处理（不重复占坑、不推进淘汰队列），无需客户端先 GET 查询。白名单上限 5 个，写满按写入时间先进先出淘汰。</li>
-    <li><strong>C 段加白</strong>：服务端按 /24 网段加白并回显（如 <code>203.0.113.0/24</code>），同段内换 IP 不消耗新坑位、不推进淘汰，家宽拨号重连通常不产生新写入。</li>
+    <li><strong>无脑上报</strong>：每次直接 GET 一次加白接口上报当前出口 IP，服务端对已在白名单的 IP 做幂等处理（不重复占坑、不推进淘汰队列），无需先查询。白名单上限 5 个，写满按写入时间先进先出淘汰。</li>
+    <li><strong>C 段加白</strong>（旧接口实测）：服务端按 /24 网段加白并回显（如 <code>203.0.113.0/24</code>），同段内换 IP 不消耗新坑位、不推进淘汰，家宽拨号重连通常不产生新写入。</li>
     <li><strong>自愈</strong>：每台设备都在自动检查，就算某台设备的 IP 被淘汰挤出白名单，它自己的 cron/切网事件最迟 10 分钟内会自动补回。</li>
     <li><strong>安静运行</strong>：状态用持久化存储记账，只在出口 IP / 加白状态变化、失败或没配 token 时才推送通知（Shadowrocket、macOS、Windows、Android 同一套）。</li>
     <li><strong>隐私</strong>：面板不显示 token；token 只保存在你自己的客户端配置里，仓库与页面不包含、不上传任何 token。</li>
@@ -451,15 +454,17 @@ termux-reload-settings</code></pre>
 <section>
   <h2>FAQ</h2>
   <p><strong>Q: 走代理时会把代理服务器 IP 加白吗？</strong><br>
-  模块客户端（Surge 等）自带加白 API（<code>124.221.69.228</code>）直连规则。Clash 系 TUN 开着时必须自己加那条 <code>IP-CIDR … DIRECT</code>，否则服务端看到的是代理 IP。</p>
+  模块客户端（Surge 等）自带加白 API（<code>console.po0.io</code>）的直连规则，Loon 另外在脚本里强制直连。Clash 系 TUN 开着时必须自己加那条 <code>DOMAIN,console.po0.io,DIRECT</code>，否则服务端看到的是代理 IP。</p>
+  <p><strong>Q: 结果里出现「服务端看到的是 IPv6 出口」？</strong><br>
+  新接口在 Cloudflare 后面，有 IPv6 地址。网络支持 IPv6 时直连可能走 v6，白名单记下的是 IPv6 出口，而节点一般按 IPv4 连。Clash 的 shell 版默认强制 IPv4；手机上可以在客户端里关掉 IPv6。</p>
   <p><strong>Q: 家宽换 IP 后多久生效？</strong><br>
   网络切换事件是即时的；纯粹的公网 IP 变更最迟 10 分钟内被 cron / launchd / 任务计划捕捉。Android + MacroDroid 切网后分三轮发（约 8 秒 / 40 秒 / 2.5 分钟），定时兜底 10 分钟。</p>
   <p><strong>Q: 不同客户端功能有差异吗？</strong><br>
   核心加白逻辑完全一致。差异：不支持 <code>$network</code> 的客户端没有 📶 蜂窝标记；Loon 无面板（可在脚本列表手动执行），加白请求强制直连，切网后的重试拉长到约 2.5 分钟；QX 无面板与脚本参数（token 走存储 key）；Clash 系用系统调度器，不是模块。</p>
   <p><strong>Q: 支持几台 po0 机器？</strong><br>
-  不限，tokens 逗号分割即可，面板按 #1 #2 … 分行显示。</p>
+  不限，每台一项 <code>serviceId:token</code>，逗号分割即可，面板按 #1 #2 … 分行显示。</p>
   <p><strong>Q: 安卓能只用 MacroDroid 直接发 HTTP 吗？</strong><br>
-  能，就是上面的方案一。这个 API 的证书能通过正常校验，SSL 选项保持默认即可，不用勾「忽略 SSL」（本页旧版说过证书过不去，那是错的）。代价是没有通知、token 存在宏里，以及请求要分三轮发。</p>
+  能，就是上面的方案一，方法用 GET。新接口证书正常，SSL 选项保持默认即可，不用勾「忽略 SSL」。代价是没有通知、token 存在宏里，以及请求要分三轮发。</p>
 </section>
 
 <footer>
