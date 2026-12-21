@@ -277,10 +277,11 @@ for item in $(printf '%s' "$TOKENS" | tr ',|;' '   '); do
             log "#$idx$pin_tag 未生效: $(printf '%s' "$body" | head -c 200 | redact)"
           fi
         else
-          # 没回显白名单：2xx 且没说失败就当已加白。成功时的返回结构尚未实测，留原文对照。
-          applied=1
+          # 实测（2026-12-21）成功时照旧回显 whitelist 与 currentIp。缺了说明 po0 改了
+          # 返回格式，无法确认是否加上：不算成功，留原文对照。
+          applied=0
           lines="$lines
-#$idx$pin_tag ✅ 已加白${current_ip:+ $current_ip}$v6${msg:+ · $msg}"
+#$idx$pin_tag ⚠️ 返回里没有白名单或当前出口，无法确认是否加白（po0 可能改了返回格式，原文见日志）"
           log "#$idx$pin_tag 未识别的成功返回: $(printf '%s' "$body" | head -c 300 | redact)"
         fi
         ;;

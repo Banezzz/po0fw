@@ -12,8 +12,9 @@
  *   旧接口 124.221.69.228/api/firewall/<token>/add 已废弃。
  *   配置来自模块参数 tokens（ctx.env.tokens），每台机器一项 serviceId:token
  *   （如 1467:pgnfw_xxx），也可直接粘贴整条加白链接；可带 @槽位 后缀钉固定坑位。
- *   成功时的返回结构尚未实测，解析逻辑与共享脚本的 normalize() 一致。
- * 加白粒度（旧接口实测）为 C 段（/24）：whitelist 条目和 currentIp 可能被归一化成
+ *   成功时（2026-12-21 实测）与旧接口同一格式，解析逻辑与共享脚本的 normalize() 一致；
+ *   缺 whitelist 或 currentIp 时不算成功，标 ⚠️。
+ * 加白粒度为 C 段（/24，新旧接口都实测过）：whitelist 条目和 currentIp 可能被归一化成
  *   x.x.x.0/24 回显；匹配用 sameC24() 兼容混杂格式。
  *
  * 健壮性（针对 network 触发，切网瞬间在途连接会被掐断）：
@@ -185,8 +186,11 @@ function normalize(status, body) {
     st.applied = st.whitelist.some(function (ip) {
       return sameC24(ip, st.currentIp);
     });
-  } else st.applied = true; // 没回显白名单：2xx 且没说失败，就当已加白
-  if (!st.whitelist || !st.currentIp) {
+  } else {
+    // 实测新接口成功时照旧回显 whitelist 与 currentIp；缺了说明返回格式变了，
+    // 无法确认是否加上：不算成功，留原文对照
+    st.applied = false;
+    st.unknown = true;
     try {
       console.log("[po0fw] unrecognized success body: " + redact(String(body || "").slice(0, 300)));
     } catch (e) {}
@@ -294,11 +298,8 @@ function describe(ctx, index, c) {
   if (st.enabled === false) return head + "⚠️ 防火墙未启用";
   const v6 = st.currentIp && st.currentIp.indexOf(":") !== -1 ? " ⚠️ 服务端看到的是 IPv6 出口" : "";
   const lim = st.limit !== undefined ? st.limit : "?";
+  if (st.unknown) return head + "⚠️ 返回里没有白名单或当前出口，无法确认是否加白（po0 可能改了返回格式，原文见脚本日志 unrecognized success body）";
   if (!st.applied) return head + "❌ 加白未生效 " + ((st.whitelist && st.whitelist.length) || 0) + "/" + lim + v6;
-  if (!st.whitelist) {
-    return head + "✅ 已加白" + (st.currentIp ? " " + st.currentIp : "") + v6 +
-      (st.message ? " · " + redact(st.message) : "");
-  }
 
   const hist = readHistory(ctx, c.kvHist);
   const cellIps = {};

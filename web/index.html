@@ -197,7 +197,7 @@ footer{
   <pre><code>https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;serviceId=<span class="tok">1467</span>&amp;token=<span class="tok">pgnfw_你复制到的这一整串</span></code></pre>
   <p>用冒号连起来，写成 <code class="tok">1467:pgnfw_…</code>，就是这台机器的配置项；嫌麻烦也可以直接把整条链接粘进参数里，脚本会自己拆。一台机器一项，多台用<strong>英文逗号</strong>分割（Shadowrocket 用 <code>|</code>）。</p>
   <div class="tip warn"><strong>🔑 token = 该机器的加白凭证</strong>，请妥善保管、不要公开分享。它只需填进你自己的客户端配置。</div>
-  <div class="tip"><strong>进阶：固定槽位</strong>。默认加白按最近使用时间自动淘汰最旧 IP。若想让某台机器（如家宽出口）常驻不被淘汰，在它的配置项后加 <code>@槽位号</code>，例如 <code class="tok">1467:pgnfw_你的token@0</code>——脚本会在请求里带上 <code>&amp;slot=0</code> 把它钉在 0 号槽位。注意每个 IP 只能占一个槽位，换槽前需先在面板删掉旧槽位。（新接口是否仍支持槽位尚未实测。）</div>
+  <div class="tip"><strong>进阶：固定槽位</strong>。默认加白按最近使用时间自动淘汰最旧 IP。若想让某台机器（如家宽出口）常驻不被淘汰，在它的配置项后加 <code>@槽位号</code>，例如 <code class="tok">1467:pgnfw_你的token@0</code>——脚本会在请求里带上 <code>&amp;slot=0</code> 把它钉在 0 号槽位。注意每个 IP 只能占一个槽位，换槽前需先在面板删掉旧槽位。（新接口返回的白名单仍带槽位信息。）</div>
 
   <h3>2. 选择你的客户端安装</h3>
   <div class="clients">
@@ -319,7 +319,7 @@ footer{
 
 <section id="clash">
   <h2>Clash 系 · Mac / Windows / Android</h2>
-  <p><strong>做不成模块。</strong> Clash Verge Rev 和 FlClash 共用 mihomo 内核，没有 cron / 网络变化脚本这个插孔。改由系统调度器跑同一句 <code>GET …/firewall.php?action=add&amp;serviceId=…&amp;token=…</code>。服务端按 C 段（/24）加白（旧接口实测），<strong>同一个出口只需一台设备上报</strong>。</p>
+  <p><strong>做不成模块。</strong> Clash Verge Rev 和 FlClash 共用 mihomo 内核，没有 cron / 网络变化脚本这个插孔。改由系统调度器跑同一句 <code>GET …/firewall.php?action=add&amp;serviceId=…&amp;token=…</code>。服务端按 C 段（/24）加白，<strong>同一个出口只需一台设备上报</strong>。</p>
   <div class="tip warn"><strong>TUN 开着时必须先加 DIRECT。</strong> 系统流量全进 mihomo，<code>curl --noproxy</code> 绕不开。漏了这一步脚本会显示成功，但服务端看到的是代理出口 IP，等于白加。</div>
   <pre><code>prepend-rules:
   - DOMAIN,console.po0.io,DIRECT</code></pre>
@@ -441,7 +441,7 @@ termux-reload-settings</code></pre>
   <h2>设计说明</h2>
   <ul>
     <li><strong>无脑上报</strong>：每次直接 GET 一次加白接口上报当前出口 IP，服务端对已在白名单的 IP 做幂等处理（不重复占坑、不推进淘汰队列），无需先查询。白名单上限 5 个，写满按写入时间先进先出淘汰。</li>
-    <li><strong>C 段加白</strong>（旧接口实测）：服务端按 /24 网段加白并回显（如 <code>203.0.113.0/24</code>），同段内换 IP 不消耗新坑位、不推进淘汰，家宽拨号重连通常不产生新写入。</li>
+    <li><strong>C 段加白</strong>：服务端按 /24 网段加白并回显（如 <code>203.0.113.0/24</code>），同段内换 IP 不消耗新坑位、不推进淘汰，家宽拨号重连通常不产生新写入。</li>
     <li><strong>自愈</strong>：每台设备都在自动检查，就算某台设备的 IP 被淘汰挤出白名单，它自己的 cron/切网事件最迟 10 分钟内会自动补回。</li>
     <li><strong>安静运行</strong>：状态用持久化存储记账，只在出口 IP / 加白状态变化、失败或没配 token 时才推送通知（Shadowrocket、macOS、Windows、Android 同一套）。</li>
     <li><strong>隐私</strong>：面板不显示 token；token 只保存在你自己的客户端配置里，仓库与页面不包含、不上传任何 token。</li>
