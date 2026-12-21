@@ -112,7 +112,9 @@ function notify(title, subtitle, body) {
   } catch (e) {}
 }
 
-// 日志可能被导出分享，而 token 就在请求 URL 的路径里，所以一律抹掉。
+// 日志可能被导出分享，而 token 就在请求 URL 里，所以一律抹掉。
+// 注意：提示文案里的示例 token 也会被这条正则命中（pgnfw_xxx 会变成 pgnfw_***，看着像真
+// token 被打码了），所以示例一律写成 pgnfw_你的token：pgnfw_ 后面紧跟中文，正则不匹配。
 function redact(s) {
   return String(s).replace(/pgnfw_[0-9A-Za-z]+/g, "pgnfw_***");
 }
@@ -490,7 +492,7 @@ function ensureWhitelisted(item, index) {
   // 缺 serviceId 的旧写法：不发请求，直接提示怎么改
   if (!item.sid) {
     ctx.st = {
-      error: "缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或直接粘贴面板里那整条加白链接",
+      error: "缺 serviceId：写成 1467:pgnfw_你的token（数字换成你的 serviceId），或直接粘贴面板里那整条加白链接",
     };
     return Promise.resolve(ctx);
   }
@@ -639,9 +641,9 @@ if (tokens.length === 0) {
     false,
     "po0 防火墙加白",
     "未配置 token",
-    "模块参数 tokens / 存储 key po0fw_tokens / 脚本内 INLINE_TOKENS 三选一填入 serviceId:pgnfw_token（如 1467:pgnfw_xxx）"
+    "模块参数 tokens / 存储 key po0fw_tokens / 脚本内 INLINE_TOKENS 三选一填入 serviceId:token（如 1467:pgnfw_你的token）"
   );
-  finish("po0 加白：未配置 token", "请填入 serviceId:pgnfw_token，多个用逗号分割", false);
+  finish("po0 加白：未配置 token", "请填入 serviceId:token（如 1467:pgnfw_你的token），多个用逗号分割", false);
 } else {
   // 最后一道防线：上面任何一环出意外时，也要赶在客户端 timeout 杀进程之前
   // 给出可见结果，而不是让用户面对"什么都没发生"。
