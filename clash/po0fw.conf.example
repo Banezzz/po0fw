@@ -2,21 +2,20 @@
 # po0fw.conf 里有 token，别提交进 git（仓库的 .gitignore 已经挡了）。
 
 # ── 必填 ─────────────────────────────────────────────────────────────
-# 每台机器一项 serviceId:token，多台用逗号或竖杠分割。两项都在面板给的
-# 加白链接里：serviceId= 后面的数字、token= 后面的 pgnfw_ 串。
-#   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx  →  1467:pgnfw_xxx
-# 也可以直接把整条链接贴进来（必须在双引号里）。
-# 可选在末尾加 @槽位（如 1467:pgnfw_xxx@0）把本机 IP 钉在该坑位、永不被
+# 每台机器一项 pgnfw_ token，多台用逗号或竖杠分割。
+# 可选在前面加 serviceId（如 1467:pgnfw_xxx，数字是 console 加白链接里
+# serviceId= 后面那个），多一个 console.po0.io 备用接口。
+# 也可以直接把整条加白链接贴进来（必须在双引号里）。
+# 可选在末尾加 @槽位（如 pgnfw_xxx@0）把本机 IP 钉在该坑位、永不被
 # 淘汰。白名单只有 5 个坑位且写满按写入时间 FIFO 淘汰，设备一多就会
 # 互相挤，稳定出口强烈建议钉死。
-PO0FW_TOKENS="1467:pgnfw_第一台@0,2000:pgnfw_第二台@1"
+PO0FW_TOKENS="pgnfw_第一台@0,pgnfw_第二台@1"
 
 # ── TLS ──────────────────────────────────────────────────────────────
-# 新接口 console.po0.io 在 Cloudflare 后面，证书正常，用 strict 即可。
-# 以前为裸 IP 配过 pinned 的，**改回 strict**：Cloudflare 会轮换证书，
-# 钉住的指纹哪天对不上就全部失败。
+# 三个接口的证书都正常，用 strict 即可。以前配过 pinned 的**改回 strict**：
+# 证书会轮换，钉住的指纹哪天对不上就全部失败。
 #   strict    正常校验（默认）
-#   pinned    钉公钥指纹（./po0fw.sh --pin 打印），新接口不建议
+#   pinned    钉公钥指纹（./po0fw.sh --pin 打印），不建议
 #   insecure  完全不校验，token 在 URL 里会暴露给中间人，不要用
 PO0FW_TLS="strict"
 #PO0FW_PIN="sha256//替换成 --pin 输出的值"
@@ -32,7 +31,7 @@ PO0FW_TLS="strict"
 PO0FW_NOTIFY="change"
 
 # ── 可选 ─────────────────────────────────────────────────────────────
-#PO0FW_API="https://console.po0.io/modules/servers/penguin/api/firewall.php"
+#PO0FW_API=""                       # 自定义接口，一般不用填；设了就只用它
 #PO0FW_FORCE_IPV4=1                 # 默认 1：强制 IPv4 上报（接口有 IPv6 地址，走 v6 会把 v6 出口加白）
 #PO0FW_STATE_DIR="$HOME/.po0fw"     # 状态与日志目录
 #PO0FW_LOG="$HOME/.po0fw/po0fw.log"
