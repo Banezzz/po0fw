@@ -1,11 +1,12 @@
 #!name=po0 防火墙自动加白
-#!desc=安装后：配置 → 模块 → 点击本模块 → 编辑参数，把 tokens 换成你的 pgnfw_ token（多台机器用 | 分割）。network-changed 事件与每 10 分钟 cron 自动触发。
+#!desc=支持新旧 po0 加白 API。安装后打开「配置 → 模块」，点击本模块并编辑 tokens 参数。多台机器用 | 分割。切网时和每 10 分钟自动加白。
 #!author=reallinzc
 #!homepage=https://github.com/reallinzc/po0fw
 #!arguments=tokens:请通过编辑参数填入pgnfw_token
 #!arguments-desc=tokens：po0 防火墙 API token（pgnfw_ 开头），多台机器用 | 分割（不要用逗号）；可选在 token 后加 @槽位（如 pgnfw_xxx@0）钉固定坑位、永不被淘汰
 
 [Rule]
+IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
 IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
 
 [Script]

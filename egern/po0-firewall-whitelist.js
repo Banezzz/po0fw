@@ -6,7 +6,7 @@
  * 因此 Egern 不复用共享脚本 scripts/po0-firewall-whitelist.js，而是本独立文件。
  * 两者业务逻辑保持一致——改动加白/槽位/通知策略时请同步修改两份。
  *
- * 行为：POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]，把本机当前
+ * 行为：POST /api/firewall/<token>/add[?slot=N]，把本机当前
  *   出口 IP 加白。token 走 URL 路径；服务端对已在白名单的 IP 幂等；写满 5 个后按
  *   写入时间 FIFO 淘汰（带 slot 的行永不淘汰）。token 来自模块参数 tokens
  *   （ctx.env.tokens），可带 @槽位 后缀（pgnfw_xxx@0）钉固定坑位。
@@ -14,7 +14,8 @@
  *   x.x.x.0/24 回显，同段换 IP 不产生新写入；匹配用 sameC24() 兼容混杂格式。
  */
 
-const API_BASE = "https://124.221.69.228/api/firewall/"; // + <token> + "/add"
+const API_PRIMARY = "https://43.142.1.200/api/firewall/";
+const API_LEGACY = "https://124.221.69.228/api/firewall/";
 const STORE_PREFIX = "po0_fw_";
 const HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
 
@@ -62,56 +63,74 @@ function readHistory(ctx, key) {
   });
 }
 
-async function apiCall(ctx, token, slot) {
-  let url = API_BASE + encodeURIComponent(token) + "/add";
-  if (slot !== null && slot !== undefined && slot !== "") {
-    url += "?slot=" + encodeURIComponent(slot);
-  }
-  let resp;
+async function postWhitelist(ctx, url) {
   try {
-    resp = await ctx.http.post(url, {
+    const response = await ctx.http.post(url, {
       headers: { "Content-Type": "application/json" },
       body: "",
       timeout: 15000,
+      policy: "DIRECT",
+      redirect: "manual",
     });
+    return { status: response.status, body: await response.text().catch(() => null) };
   } catch (e) {
-    return { error: String((e && e.message) || e) };
+    // 客户端错误可能包含带 token 的完整请求 URL。
+    return {};
   }
-  let text = "";
-  try {
-    text = await resp.text();
-  } catch (e) {}
+}
+
+async function apiCall(ctx, token, slot) {
+  let path = encodeURIComponent(token) + "/add";
+  if (slot !== null) path += "?slot=" + encodeURIComponent(slot);
+  const primary = parseWhitelistResponse(await postWhitelist(ctx, API_PRIMARY + path), slot);
+  if (!primary.retryable) return primary;
+  const legacy = parseWhitelistResponse(await postWhitelist(ctx, API_LEGACY + path), slot);
+  if (legacy.retryable) legacy.error = "新版 API " + primary.error + " / 旧版 API " + legacy.error;
+  return legacy;
+}
+
+function parseWhitelistResponse(response, slot) {
+  const status = Number(response.status);
+  if (!status) return { error: "连接失败", retryable: true };
+  if (status === 403 && slot !== null) {
+    return { error: "槽位冲突或请求被拒绝，请在控制台检查槽位和 token" };
+  }
+  if (status === 429) return { error: "请求太频繁，请稍后重试" };
+
   let data = null;
   try {
-    data = JSON.parse(text);
+    data = JSON.parse(response.body);
   } catch (e) {}
-  // 带槽位写入且本机 IP 已占用别的槽位 → 服务端 403 冲突，需去 UI 删旧槽位
-  if (resp.status === 403) {
+  if (status < 200 || status >= 300) {
     return {
-      error: "槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除",
-      conflict: true,
-      currentIp: data && data.currentIp,
+      error: "请求失败（HTTP " + status + "）",
+      retryable: (status >= 300 && status < 400) || status === 408 || status >= 500 ||
+        ((status === 400 || status === 404) && !data),
     };
   }
-  if (!data) return { error: "响应异常: " + String(text).slice(0, 80) };
-  // 服务端按 C 段（/24）加白，whitelist 与 currentIp 都可能是 x.x.x.0/24
-  // whitelist 元素为 {ip, slot} 对象：记下 ip→slot 再摊平成 IP 数组
-  const raw = Array.isArray(data.whitelist) ? data.whitelist : [];
-  data.slotOf = {};
-  raw.forEach(function (e) {
-    if (e && typeof e === "object" && e.slot !== null && e.slot !== undefined) {
-      data.slotOf[e.ip] = e.slot;
-    }
+  if (!data || typeof data.enabled !== "boolean" || (data.enabled && !Array.isArray(data.whitelist))) {
+    return { error: "响应格式异常", retryable: true };
+  }
+
+  const entries = Array.isArray(data.whitelist) ? data.whitelist : [];
+  const slotOf = Object.create(null);
+  const whitelist = [];
+  entries.forEach(function (entry) {
+    const ip = typeof entry === "string" ? entry : entry && entry.ip;
+    if (typeof ip !== "string") return;
+    whitelist.push(ip);
+    if (entry.slot !== null && entry.slot !== undefined) slotOf[ip] = entry.slot;
   });
-  data.whitelist = raw.map(function (e) {
-    return e && typeof e === "object" ? e.ip : e;
-  });
-  data.applied =
-    data.enabled === true &&
-    data.whitelist.some(function (ip) {
+  return {
+    enabled: data.enabled,
+    whitelist: whitelist,
+    slotOf: slotOf,
+    currentIp: data.currentIp,
+    limit: data.limit,
+    applied: data.enabled && whitelist.some(function (ip) {
       return sameC24(ip, data.currentIp);
-    });
-  return data;
+    }),
+  };
 }
 
 // 任一侧为 /24 段时按前三段比较，两侧均为精确 IP 时要求全等
@@ -179,10 +198,9 @@ export default async function (ctx) {
   }
 
   const cellular = onCellular(ctx);
-  const results = [];
-  for (let i = 0; i < tokens.length; i++) {
-    results.push(await ensure(ctx, tokens[i], i, cellular));
-  }
+  const results = await Promise.all(tokens.map(function (item, index) {
+    return ensure(ctx, item, index, cellular);
+  }));
 
   let okCount = 0;
   let exitIp = "?";

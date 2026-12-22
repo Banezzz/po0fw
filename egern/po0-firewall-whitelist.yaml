@@ -1,5 +1,5 @@
 name: po0 防火墙自动加白
-description: 调用 po0 防火墙 API 将本机当前出口 IP 加入白名单。支持多 token（英文逗号分割，一台机器一个），每 10 分钟 cron 与网络变化时自动加白。加白 API 走直连。可选：token 后加 @槽位（如 pgnfw_xxx@0）钉固定坑位、永不被淘汰。
+description: 把本机出口 IP 加入 po0 防火墙白名单。新旧 API 均走直连。支持多台机器、切网触发和每 10 分钟定时上报。token 后可加 @槽位（如 pgnfw_xxx@0）固定槽位。
 author: reallinzc
 homepage: https://github.com/reallinzc/po0fw
 
@@ -8,8 +8,11 @@ homepage: https://github.com/reallinzc/po0fw
 compat_arguments:
   tokens: ""
 
-# 加白 API 必须直连，确保服务端看到的是本机真实出口 IP 而不是代理出口
 rules:
+  - ip_cidr:
+      match: 43.142.1.200/32
+      policy: DIRECT
+      no_resolve: true
   - ip_cidr:
       match: 124.221.69.228/32
       policy: DIRECT

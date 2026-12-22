@@ -33,7 +33,8 @@
 
 var INLINE_TOKENS = "";
 
-var API_BASE = "https://124.221.69.228/api/firewall/"; // + <token> + "/add"
+var API_PRIMARY = "https://43.142.1.200/api/firewall/";
+var API_LEGACY = "https://124.221.69.228/api/firewall/";
 var STORE_PREFIX = "po0_fw_";
 var TOKENS_KEY = "po0fw_tokens";
 var HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
@@ -42,6 +43,8 @@ var HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
 
 var isQX = typeof $task !== "undefined";
 var isSurgeLike = typeof $httpClient !== "undefined"; // Surge/Stash/Shadowrocket/Loon
+var isLoon = typeof $loon !== "undefined";
+var isStash = typeof $environment !== "undefined" && $environment && $environment["stash-version"];
 
 function storeRead(key) {
   if (isQX) return $prefs.valueForKey(key);
@@ -60,27 +63,37 @@ function notify(title, subtitle, body) {
   else if (typeof $notification !== "undefined") $notification.post(title, subtitle, body);
 }
 
-function httpRequest(method, opts) {
+function postWhitelist(url) {
+  var opts = { url: url, headers: { "Content-Type": "application/json" }, body: "" };
   return new Promise(function (resolve) {
     if (isQX) {
-      opts.method = method;
+      opts.method = "POST";
+      opts.opts = { policy: "direct", redirection: false };
       $task.fetch(opts).then(
         function (resp) {
           resolve({ body: resp.body, status: resp.statusCode });
         },
-        function (err) {
-          resolve({ error: String((err && err.error) || err) });
+        function () {
+          resolve({});
         }
       );
     } else if (isSurgeLike) {
-      var fn = method === "POST" ? $httpClient.post : $httpClient.get;
-      fn(opts, function (error, response, body) {
-        if (error) resolve({ error: String(error) });
-        else resolve({ body: body, status: response && (response.status || response.statusCode) });
+      opts.timeout = isLoon ? 15000 : 15;
+      opts["auto-redirect"] = false;
+      if (isLoon) opts.node = "DIRECT";
+      else if (isStash) opts.headers["X-Stash-Selected-Proxy"] = "DIRECT";
+      else opts.policy = "DIRECT";
+
+      // Shadowrocket 的桥接方法需要保留 $httpClient 作为接收者。
+      $httpClient.post(opts, function (error, response, body) {
+        resolve({ body: body, status: response && (response.status || response.statusCode) });
       });
     } else {
-      resolve({ error: "unsupported client" });
+      resolve({});
     }
+  }).catch(function () {
+    // 客户端错误可能包含带 token 的完整请求 URL。
+    return {};
   });
 }
 
@@ -166,49 +179,62 @@ function readHistory(key) {
 }
 
 function apiCall(token, slot) {
-  // token 走 URL 路径，命中 /add 即把当前出口 IP 加白；带 slot 则钉固定槽位
-  var url = API_BASE + encodeURIComponent(token) + "/add";
-  if (slot !== null && slot !== undefined && slot !== "") {
-    url += "?slot=" + encodeURIComponent(slot);
-  }
-  return httpRequest("POST", {
-    url: url,
-    headers: { "Content-Type": "application/json" },
-    body: "",
-    timeout: 15,
-  }).then(function (r) {
-    if (r.error) return { error: r.error };
-    var data = null;
-    try {
-      data = JSON.parse(r.body);
-    } catch (e) {}
-    // 带槽位写入且本机 IP 已占用别的槽位 → 服务端 403 冲突，需去 UI 删旧槽位
-    if (r.status === 403) {
-      return {
-        error: "槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除",
-        conflict: true,
-        currentIp: data && data.currentIp,
-      };
-    }
-    if (!data) return { error: "响应异常: " + String(r.body).slice(0, 80) };
-    // whitelist 元素为 {ip, slot} 对象（旧版曾是纯 IP 字符串）：记下 ip→slot 再摊平成 IP 数组
-    var raw = Array.isArray(data.whitelist) ? data.whitelist : [];
-    data.slotOf = {};
-    raw.forEach(function (e) {
-      if (e && typeof e === "object" && e.slot !== null && e.slot !== undefined) {
-        data.slotOf[e.ip] = e.slot;
-      }
+  var path = encodeURIComponent(token) + "/add";
+  if (slot !== null) path += "?slot=" + encodeURIComponent(slot);
+  return postWhitelist(API_PRIMARY + path).then(function (response) {
+    var primary = parseWhitelistResponse(response, slot);
+    if (!primary.retryable) return primary;
+    return postWhitelist(API_LEGACY + path).then(function (response) {
+      var legacy = parseWhitelistResponse(response, slot);
+      if (legacy.retryable) legacy.error = "新版 API " + primary.error + " / 旧版 API " + legacy.error;
+      return legacy;
     });
-    data.whitelist = raw.map(function (e) {
-      return e && typeof e === "object" ? e.ip : e;
-    });
-    data.applied =
-      data.enabled === true &&
-      data.whitelist.some(function (ip) {
-        return sameC24(ip, data.currentIp);
-      });
-    return data;
   });
+}
+
+function parseWhitelistResponse(response, slot) {
+  var status = Number(response.status);
+  if (!status) return { error: "连接失败", retryable: true };
+  if (status === 403 && slot !== null) {
+    return { error: "槽位冲突或请求被拒绝，请在控制台检查槽位和 token" };
+  }
+  if (status === 429) return { error: "请求太频繁，请稍后重试" };
+
+  var data = null;
+  try {
+    data = JSON.parse(response.body);
+  } catch (e) {}
+  if (status < 200 || status >= 300) {
+    return {
+      error: "请求失败（HTTP " + status + "）",
+      retryable: (status >= 300 && status < 400) || status === 408 || status >= 500 ||
+        ((status === 400 || status === 404) && !data),
+    };
+  }
+  if (!data || typeof data.enabled !== "boolean" || (data.enabled && !Array.isArray(data.whitelist))) {
+    return { error: "响应格式异常", retryable: true };
+  }
+
+  // 两代 API 都可能返回 IP 字符串或带 slot 的对象。
+  var entries = Array.isArray(data.whitelist) ? data.whitelist : [];
+  var slotOf = Object.create(null);
+  var whitelist = [];
+  entries.forEach(function (entry) {
+    var ip = typeof entry === "string" ? entry : entry && entry.ip;
+    if (typeof ip !== "string") return;
+    whitelist.push(ip);
+    if (entry.slot !== null && entry.slot !== undefined) slotOf[ip] = entry.slot;
+  });
+  return {
+    enabled: data.enabled,
+    whitelist: whitelist,
+    slotOf: slotOf,
+    currentIp: data.currentIp,
+    limit: data.limit,
+    applied: data.enabled && whitelist.some(function (ip) {
+      return sameC24(ip, data.currentIp);
+    }),
+  };
 }
 
 function ensureWhitelisted(item, index) {
