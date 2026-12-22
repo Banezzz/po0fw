@@ -153,6 +153,9 @@ function normalize(status, body) {
       currentIp: pick(obj, ["currentIp", "current_ip"]),
     };
   }
+  if (status >= 300 && status < 400) {
+    return { error: "接口返回跳转（HTTP " + status + "），po0 可能又换了接口地址" };
+  }
   if (!obj) return { error: "响应不是 JSON（HTTP " + status + "）: " + String(body || "").slice(0, 80) };
 
   const p = obj.data && typeof obj.data === "object" && !Array.isArray(obj.data) ? obj.data : obj;
@@ -212,6 +215,8 @@ async function apiCall(ctx, item) {
       ctx.http.get(url, {
         headers: { Accept: "application/json" },
         timeout: 10000,
+        policy: "DIRECT", // 不只依赖模块里的 DIRECT 规则
+        redirect: "manual", // 接口再次搬家时直接看到 3xx，而不是把登录页当成答复
       }),
       REQ_TIMEOUT_MS
     );

@@ -50,8 +50,8 @@
  *   及原因），token 一律抹掉。没有面板的客户端上，默认通知只在状态变化时弹，例行运行
  *   完全无声，没有这行日志就分不清"没跑"和"跑了但静默"。通知策略见 getNotifyMode()。
  * Loon 注意：$httpClient 的 timeout 单位是毫秒（官方文档默认 5000），其余客户端是秒，
- *   见 apiCall()。Loon 上加白请求强制直连（node: DIRECT），重试也拉得更长，见下方
- *   时序预算与 apiCall()。
+ *   见 apiCall()。Loon 上重试也拉得更长，见下方时序预算。
+ * 加白请求除模块规则外，还在请求选项里强制直连、不跟随跳转，见 forceDirect()。
  *
  * 配置来源（优先级从高到低）：
  * 1. argument: tokens=<上面的写法>（Surge/Loon/Stash/Shadowrocket 模块参数）
@@ -73,6 +73,16 @@ var isQX = typeof $task !== "undefined";
 var isSurgeLike = typeof $httpClient !== "undefined"; // Surge/Stash/Shadowrocket/Loon
 var hasTimer = typeof setTimeout === "function";
 var isLoon = typeof $loon !== "undefined"; // 官方文档：$loon 是描述设备与 Loon 版本的字符串
+var isSurge = hasEnvironment("surge-version");
+var isStash = hasEnvironment("stash-version");
+
+function hasEnvironment(key) {
+  try {
+    return typeof $environment !== "undefined" && !!$environment && !!$environment[key];
+  } catch (e) {
+    return false;
+  }
+}
 
 // 时序预算，需装进载体里的 timeout：
 //   默认：稳定等待 2s + 3 次尝试 × 12s + 退避 2s、4s = 最坏 44s，watchdog 50s，载体 timeout=60。
@@ -396,6 +406,9 @@ function normalize(status, body) {
       currentIp: pick(obj, ["currentIp", "current_ip"]),
     };
   }
+  if (status >= 300 && status < 400) {
+    return { error: "接口返回跳转（HTTP " + status + "），po0 可能又换了接口地址" };
+  }
   if (!obj) return { error: "响应不是 JSON（HTTP " + status + "）: " + String(body || "").slice(0, 80) };
 
   // 兼容 {code, message, data:{...}} 这种外面再包一层的写法
@@ -461,15 +474,33 @@ function apiCall(item) {
     // 这里直接写 10，在 Loon 上就是 10 毫秒，连 TLS 握手都来不及，每次请求都会"超时"。
     timeout: isLoon ? 10000 : 10, // 认这个字段的客户端会先于 JS 层（12s）超时给出错误
   };
-  // Loon 上显式走直连（官方 Script API：node 默认是「当前路由」，即照常匹配规则）。
-  // 插件里那条 DOMAIN DIRECT 与主配置 / 订阅规则谁先匹配，文档没写；若先命中的规则
-  // 指向当前订阅里不存在的策略组，Loon 会退到全局第一个节点，请求就从代理出去：
-  // 服务端记下的是代理出口，还可能按先进先出把真实 IP 挤出白名单。
-  if (isLoon) opts.node = "DIRECT";
+  forceDirect(opts);
   return httpRequest("GET", opts).then(function (r) {
     if (r.error) return { error: r.error };
     return normalize(Number(r.status) || 0, r.body);
   });
+}
+
+// 在请求本身上指定直连，不只依赖模块里的 DIRECT 规则；同时不跟随 3xx，免得接口再次搬家时
+// 把登录页 HTML 当成答复。字段名各家不同，均出自官方文档。Shadowrocket 没有公开的脚本 API
+// 文档，不传未经证实的字段，仍靠模块自带的 DOMAIN 规则直连。
+function forceDirect(opts) {
+  if (isQX) {
+    opts.opts = { policy: "direct", redirection: false };
+  } else if (isLoon) {
+    // Loon 上显式走直连（官方 Script API：node 默认是「当前路由」，即照常匹配规则）。
+    // 插件里那条 DOMAIN DIRECT 与主配置 / 订阅规则谁先匹配，文档没写；若先命中的规则
+    // 指向当前订阅里不存在的策略组，Loon 会退到全局第一个节点，请求就从代理出去：
+    // 服务端记下的是代理出口，还可能按先进先出把真实 IP 挤出白名单。
+    opts.node = "DIRECT";
+    opts["auto-redirect"] = false;
+  } else if (isStash) {
+    opts.headers["X-Stash-Selected-Proxy"] = "DIRECT";
+    opts["auto-redirect"] = false;
+  } else if (isSurge) {
+    opts.policy = "DIRECT";
+    opts["auto-redirect"] = false;
+  }
 }
 
 // 只对传输层失败和 5xx 重试：切网瞬间第一发常被隧道重建掐断，退避后往往就落在
