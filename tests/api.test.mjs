@@ -117,6 +117,7 @@ async function simulate(client, responses, tokens = ITEM) {
       };
       env.$notification = { post };
       if (client === 'Loon') env.$loon = 'fixture';
+      if (client === 'Shadowrocket') env.$rocket = {};
       if (client === 'Surge') env.$environment = { 'surge-version': 'fixture' };
       if (client === 'Stash') env.$environment = { 'stash-version': 'fixture' };
     }
@@ -187,6 +188,7 @@ for (const client of CLIENTS) {
 test('each client forces a direct request and does not follow redirects', async () => {
   const options = Object.fromEntries(await Promise.all(CLIENTS.map(async (client) => {
     const { requests: [request] } = await simulate(client, [applied]);
+    if (client === 'Shadowrocket') assert.equal(request.headers['X-Surge-Policy'], 'DIRECT');
     return [client, {
       direct: request.policy ?? request.node ?? request.headers['X-Stash-Selected-Proxy'] ?? request.opts?.policy,
       redirect: request.redirect ?? request['auto-redirect'] ?? request.opts?.redirection,
@@ -195,8 +197,7 @@ test('each client forces a direct request and does not follow redirects', async 
   assert.deepEqual(options, {
     Surge: { direct: 'DIRECT', redirect: false },
     Stash: { direct: 'DIRECT', redirect: false },
-    // No public script API docs: relies on the DOMAIN rule shipped in the module.
-    Shadowrocket: { direct: undefined, redirect: undefined },
+    Shadowrocket: { direct: 'DIRECT', redirect: undefined },
     Loon: { direct: 'DIRECT', redirect: false },
     QX: { direct: 'direct', redirect: false },
     Egern: { direct: 'DIRECT', redirect: 'manual' },

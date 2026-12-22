@@ -457,7 +457,7 @@ termux-reload-settings</code></pre>
 <section>
   <h2>FAQ</h2>
   <p><strong>Q: 走代理时会把代理服务器 IP 加白吗？</strong><br>
-  模块客户端（Surge 等）自带三个加白接口的直连规则，除 Shadowrocket 外还会在请求里强制直连。Clash 系 TUN 开着时必须自己加上面那三条直连规则，否则服务端看到的是代理 IP。</p>
+  模块客户端（Surge 等）自带三个加白接口的直连规则，并且会在请求里强制直连。Clash 系 TUN 开着时必须自己加上面那三条直连规则，否则服务端看到的是代理 IP。</p>
   <p><strong>Q: 结果里出现「服务端看到的是 IPv6 出口」？</strong><br>
   主用接口是 IPv4，不会这样；换到备用的 <code>console.po0.io</code> 时，它有 IPv6 地址，网络支持 IPv6 的话可能走 v6，白名单记下的是 IPv6 出口，而节点一般按 IPv4 连。Clash 的 shell 版默认强制 IPv4；手机上可以在客户端里关掉 IPv6。</p>
   <p><strong>Q: 家宽换 IP 后多久生效？</strong><br>
