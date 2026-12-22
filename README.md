@@ -2,7 +2,7 @@
 
 自动把设备当前出口 IP 加入 po0 防火墙白名单，加白后才能连上开启了防火墙的 po0 机器。
 
-📖 **图文教程 / 一键安装：<https://po0fw.rlyio.com/>**
+📖 **图文教程 / 一键安装：<https://banezzz.github.io/po0fw/>**
 
 ## 加白接口（2026-12-23 起主用 `43.142.1.200`，可以不填 serviceId）
 
@@ -87,7 +87,7 @@ Loon 没有面板，而脚本平时是静默的（只在出口 IP 或加白状�
 - **加白请求强制直连**：插件 `[Rule]` 自带三条直连规则，另外脚本给 `$httpClient` 传 `node: "DIRECT"`（官方 Script API 写明 `node` 可指定 `DIRECT`，默认是「当前路由」）。这样不再依赖插件 `[Rule]` 与主配置、订阅规则的先后顺序（文档没写谁先匹配），也不依赖当前订阅里有哪些策略组。实测见过的风险：某个订阅的规则指向不存在的策略组时，Loon 会在日志里写 `Can not find policy … use the global first node.`，把连接交给全局第一个节点。加白请求若这样走了代理，服务端记下的就是代理出口，还可能按先进先出把真实 IP 挤出白名单。
 - 通知能否最终展示，还取决于 iOS 的通知权限和 Loon 自己的通知设置。
 
-一键安装入口见教程页 <https://po0fw.rlyio.com/>。token 只保存在你自己的客户端配置里，本仓库不包含、不上传任何 token。
+一键安装入口见教程页 <https://banezzz.github.io/po0fw/>。token 只保存在你自己的客户端配置里，本仓库不包含、不上传任何 token。
 
 > **给 Shadowrocket 改模块的人注意**：不要往 `.srmodule` 里加 `type=generic` 脚本或 `[Panel]` 段。两者都是 Surge 的概念，Shadowrocket 遇到不认识的脚本类型会让**整个 `[Script]` 段失效**，cron 与 event 一起不注册。故障表现是脚本完全不被派发——PacketTunnel 日志里一行 `script` 都没有，比脚本卡死更难排查。Shadowrocket 上想手动触发，切换一次网络即可（会触发 `network-changed`）。
 
@@ -106,7 +106,7 @@ Loon 没有面板，而脚本平时是静默的（只在出口 IP 或加白状�
 
 零售消费级路由器（无 SSH / 无 cron / busybox `wget` 常不支持 HTTPS）基本做不了，别耗时间；开放固件的软路由没问题。
 
-安装、TLS 证书处理、MacroDroid 点击步骤与 Clash 规则覆写见 [`clash/README.md`](./clash/README.md)。图文版在教程页 <https://po0fw.rlyio.com/#clash>。
+安装、TLS 证书处理、MacroDroid 点击步骤与 Clash 规则覆写见 [`clash/README.md`](./clash/README.md)。图文版在教程页 <https://banezzz.github.io/po0fw/#clash>。
 
 ### 槽位策略：只让一台设备钉
 
