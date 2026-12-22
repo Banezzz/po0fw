@@ -10,13 +10,14 @@
  *   已实测：必须用 GET。POST 不读 URL 上的参数，会直接回
  *   400 {"code":400,"message":"serviceId is required"}；token 不对回
  *   401 {"code":401,"message":"Unauthorized"}。
- *   未实测：成功时的返回结构。下面的 normalize() 兼容旧格式
- *   {enabled, whitelist:[{ip,slot}], limit, currentIp}，也兼容外面再包一层
- *   {code, message, data:{...}}；认不出的格式会把（抹掉 token 的）原文写进脚本日志。
- *   slot 参数沿用旧语义原样透传，新接口是否支持尚未验证。
+ *   成功时（2026-12-21 实测）与旧接口同一格式：
+ *   {enabled, whitelist:[{ip,slot}], limit, currentIp}，条目仍带槽位信息。
+ *   normalize() 也兼容外面再包一层 {code, message, data:{...}}；返回里缺 whitelist
+ *   或 currentIp 时不算成功，标 ⚠️ 并把（抹掉 token 的）原文写进脚本日志。
+ *   slot 参数沿用旧语义原样透传。
  * 接口挂在 Cloudflare 后面，证书是正常 CA 证书；直连规则必须按域名写，
  *   不能再用 IP-CIDR。
- * 加白粒度（旧接口实测）为 C 段（/24）：whitelist 条目和 currentIp 可能被
+ * 加白粒度为 C 段（/24，新旧接口都实测过）：whitelist 条目和 currentIp 可能被
  *   归一化成 x.x.x.0/24；脚本用 sameC24() 做匹配，兼容精确 IP 与 /24 段混杂。
  *
  * 配置项写法（每台机器一项，英文逗号分割；Shadowrocket 用 |）：
@@ -434,11 +435,11 @@ function normalize(status, body) {
       return sameC24(ip, st.currentIp);
     });
   } else {
-    // 没有回显白名单：服务端 2xx 且没说失败，就当已加白
-    st.applied = true;
-  }
-  if (!st.whitelist || !st.currentIp) {
-    // 新接口成功时的返回结构还没实测过，留一份原文方便对照（token 会被 trace 抹掉）
+    // 实测（2026-12-21）新接口成功时照旧回显 whitelist 与 currentIp。缺了任一项说明
+    // po0 改了返回格式，这时没法确认是否真的加上了：不算成功，让面板和通知显出来，
+    // 并留一份原文（token 会被 trace 抹掉）方便对照着改解析。
+    st.applied = false;
+    st.unknown = true;
     trace("unrecognized success body: " + String(body || "").slice(0, 300));
   }
   return st;
@@ -542,12 +543,8 @@ function describe(index, ctx) {
   var v6 = st.currentIp && st.currentIp.indexOf(":") !== -1 ? " ⚠️ 服务端看到的是 IPv6 出口" : "";
   var count = (st.whitelist && st.whitelist.length) || 0;
   var lim = st.limit !== undefined ? st.limit : "?";
+  if (st.unknown) return head + "⚠️ 返回里没有白名单或当前出口，无法确认是否加白（po0 可能改了返回格式，原文见脚本日志 unrecognized success body）";
   if (!st.applied) return head + "❌ 加白未生效 " + count + "/" + lim + v6;
-  // 新接口没回显白名单时，只能报"已受理"和服务端看到的出口
-  if (!st.whitelist) {
-    return head + "✅ 已加白" + (st.currentIp ? " " + st.currentIp : "") + v6 +
-      (st.message ? " · " + redact(st.message) : "");
-  }
 
   var hist = readHistory(ctx.kvHist);
   var cellIps = {};

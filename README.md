@@ -19,17 +19,27 @@ GET https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&s
 3. **请求方法变了**：必须用 GET。实测 POST 不读 URL 上的参数，会回 `400 serviceId is required`。用 MacroDroid 等手动发请求的，把方法从 POST 改成 GET。
 4. **Clash 脚本**：`po0fw.conf` / `po0fw.json` 里的 `PO0FW_API` / `api` 删掉或改成新地址（脚本检测到旧 IP 会自动换掉）。以前配过 `pinned` 的改回 `strict`：新证书是 Cloudflare 签发的正常证书，而且会轮换，钉住的指纹迟早对不上。
 
-**已实测**（用无效 token 探测，2026-12-21）：GET 带参数 → `401 {"code":401,"message":"Unauthorized"}`；POST 带同样的 URL 参数 → `400 serviceId is required`；域名在 Cloudflare 后面，证书能过正常校验。
+**实测结果**（2026-12-21）：
 
-**尚未实测**：成功时返回什么结构、`slot` 参数是否还支持、回显的 `currentIp` 是不是 /24 段。脚本对返回结构做了兼容：旧格式 `{enabled, whitelist, limit, currentIp}` 照常解析；认不出的成功返回按「已加白」处理，并把抹掉 token 的原文写进脚本日志（`unrecognized success body` / `未识别的成功返回`），拿到后可以据此收紧判断。
+| 项目 | 结果 |
+|---|---|
+| GET 带参数、无效 token | `401 {"code":401,"message":"Unauthorized"}` |
+| POST 带同样的 URL 参数 | `400 {"code":400,"message":"serviceId is required"}` |
+| 证书 | Cloudflare 前置，能过正常校验 |
+| 成功时的返回（真 token，Loon / Shadowrocket） | 与旧接口同一格式 `{enabled, whitelist:[{ip,slot}], limit, currentIp}`；面板照旧显示坑位数与白名单 |
+| 加白粒度 | 仍按 C 段（/24）：白名单条目和当前出口都回显成 `x.x.x.0/24` |
+| 上限 | 仍是 5 个 |
+| 槽位 | 返回的白名单条目仍带槽位信息（`📌0`）；带 `slot` 写入的行为没有单独验证 |
+
+**返回格式变了会怎样**：脚本只在「白名单里有当前出口」时算成功。返回里缺 `whitelist` 或 `currentIp` 时不算成功，显示 `⚠️ 返回里没有白名单或当前出口，无法确认是否加白`，并把抹掉 token 的原文写进脚本日志（`unrecognized success body` / `未识别的成功返回`）。所以 po0 哪天再改接口，会马上在通知里看到，而不是静默误报成功。
 
 **IPv6**：Cloudflare 有 IPv6 地址，网络支持 IPv6 时，直连请求可能走 v6，服务端记下的就是 IPv6 出口。节点一般按 IPv4 连，这样加白没用。Clash 的 shell 版默认 `curl -4` 强制 IPv4；iOS 客户端的脚本 API 没法指定地址族，只能在结果里给出提示：看到 `⚠️ 服务端看到的是 IPv6 出口` 就说明中招了，可以在客户端里关掉 IPv6，或者给 `console.po0.io` 单独配仅 IPv4 的 DNS 解析。
 
 ## 特性
 
 - **多机器**：`tokens` 参数里每台机器一项 `serviceId:token`（如 `1467:pgnfw_xxx`，也可直接贴整条加白链接），多项用逗号分割（Shadowrocket 模块参数须用 `|`）。
-- **无脑上报**：每次直接 GET 上报当前出口 IP，服务端对重复 IP 幂等（不重复占坑、不推进淘汰）。白名单上限 5 个、写满按写入时间先进先出自动淘汰（旧接口实测的行为）。
-- **C 段加白**：旧接口按 /24 段加白并回显（`x.x.x.0/24`），同段内换 IP 不消耗新坑位；脚本匹配兼容精确 IP 与 /24 段混杂格式。
+- **无脑上报**：每次直接 GET 上报当前出口 IP，服务端对重复 IP 幂等（不重复占坑、不推进淘汰）。白名单上限 5 个、写满按写入时间先进先出自动淘汰。
+- **C 段加白**：服务端按 /24 段加白并回显（`x.x.x.0/24`），同段内换 IP 不消耗新坑位；脚本匹配兼容精确 IP 与 /24 段混杂格式。
 - **自动自愈**：被 FIFO 淘汰挤出白名单的设备，由其自身 cron/事件在几分钟内自动补回；蜂窝写入的 IP 在面板上有 📶 标记。
 - **即时响应**：network-changed 事件即时触发 + 每 10 分钟 cron 兜底。事件触发后先等 2 秒让接口稳定再上报，避免第一发就撞上切网。
 - **抗切网**：单次请求带 12 秒硬超时，传输失败和 5xx 按 2s/4s 退避重试（最多 3 次；401 这种明确拒绝不重试），切网瞬间被隧道重建掐断的请求会自动补发。Loon 上拉长到约 2.5 分钟（切网后约 2s / 8s / 40s / 2.5min 各试一次），见下方「Loon 备注」。每个 token 独立成败，一个卡住不影响另一个上报。任何异常都会在面板与通知里明确报错并收尾，不会静默吊死到被客户端 timeout 杀掉。

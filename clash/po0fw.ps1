@@ -490,11 +490,9 @@ foreach ($item in $items) {
             Write-Log "$head 未生效: $($wl -join ', ')"
           }
         } else {
-          # 没回显白名单：2xx 且没说失败就当已加白。成功时的返回结构尚未实测，留原文对照。
-          $applied = $true
-          $tail = if ($msg) { " · $msg" } else { '' }
-          $ipPart = if ($currentIp) { " $currentIp" } else { '' }
-          $lines.Add("$head ✅ 已加白$ipPart$v6$tail")
+          # 实测（2026-12-21）成功时照旧回显 whitelist 与 currentIp。缺了说明 po0 改了
+          # 返回格式，无法确认是否加上：不算成功，留原文对照。
+          $lines.Add("$head ⚠️ 返回里没有白名单或当前出口，无法确认是否加白（po0 可能改了返回格式，原文见日志）")
           Write-Log "$head 未识别的成功返回: $snippet"
         }
       }

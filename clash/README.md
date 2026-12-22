@@ -55,7 +55,7 @@ Clash Verge Rev 和 FlClash 共用 **mihomo（Clash.Meta）** 内核，而 **mih
 
 > **如果你之前已经给手机钉了槽位，现在要去掉。** 症状很明确：手机和常住机器同在家里 WiFi 时 IP 相同却钉着不同槽位，服务端会返回 **403 槽位冲突**；而手机一出门，它钉的槽位变成蜂窝 IP，家里 WAN 当场消失，电脑立刻失联。把手机的参数从 `1467:pgnfw_A@0|2000:pgnfw_B@1` 改回 `1467:pgnfw_A|2000:pgnfw_B` 即可。
 
-> 上面的 `1467`、`2000` 是 serviceId，换成你自己面板加白链接里 `serviceId=` 后面的数字。槽位（新接口是否仍支持 `slot` 参数尚未实测）沿用旧语义。
+> 上面的 `1467`、`2000` 是 serviceId，换成你自己面板加白链接里 `serviceId=` 后面的数字。槽位沿用旧语义（新接口返回的白名单仍带槽位信息）。
 
 > 同一个槽位号在不同 token 上互不干扰（它们是两台机器各自的白名单），所以同一设备在两个 token 上用同一个号最好记。
 
@@ -198,7 +198,7 @@ po0 加白 2/2 · 出口 x.x.x.0/24
 #2 📌0 ✅ 3/5  x.x.x.0/24
 ```
 
-新接口成功时的返回结构还没实测过；如果显示的是 `✅ 已加白` 而不是上面那种带坑位数的格式，属正常，`C:\ProgramData\po0fw\po0fw.log` 里会留一份抹掉 token 的原文。
+如果显示的是 `⚠️ 返回里没有白名单或当前出口，无法确认是否加白`，说明 po0 又改了返回格式（2026-12-21 实测新接口仍是上面这种格式）。`C:\ProgramData\po0fw\po0fw.log` 里会留一份抹掉 token 的原文，发给维护者对照着改。
 
 **如果报 SSL / 证书错误**：新接口的证书是 Cloudflare 签发的正常证书，正常不会出错。多半是公司网络或杀毒软件在做 HTTPS 拦截，或者 `po0fw.json` 里还留着旧的 `"tls": "pinned"`，改回 `"strict"`。
 
@@ -559,6 +559,7 @@ Get-Content C:\ProgramData\po0fw\po0fw.log -Tail 20 -Wait
 | HTTP 401 | serviceId 与 token 对不上，或 token 已在面板重置 |
 | HTTP 400 `serviceId is required` | 用了 POST，或 URL 里漏了 `serviceId=`。新接口只认 GET |
 | `缺 serviceId` | 配置还是旧写法 `pgnfw_xxx`，改成 `1467:pgnfw_xxx` |
+| `⚠️ 返回里没有白名单或当前出口` | po0 改了返回格式，脚本无法确认是否加上。日志里 `未识别的成功返回` 那行是原文，发给维护者 |
 | `⚠️ 服务端看到的是 IPv6 出口` | 请求走了 IPv6。shell 版默认已强制 IPv4；Windows / 手机上关掉 IPv6 |
 
 ### 按平台
