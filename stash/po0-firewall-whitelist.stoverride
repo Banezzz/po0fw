@@ -9,6 +9,8 @@ icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Panel.
 
 rules:
   - DOMAIN,console.po0.io,DIRECT
+  - IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
+  - IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
 
 http:
   mitm: []
