@@ -80,6 +80,7 @@ var hasTimer = typeof setTimeout === "function";
 var isLoon = typeof $loon !== "undefined"; // 官方文档：$loon 是描述设备与 Loon 版本的字符串
 var isSurge = hasEnvironment("surge-version");
 var isStash = hasEnvironment("stash-version");
+var isShadowrocket = typeof $rocket !== "undefined";
 
 function hasEnvironment(key) {
   try {
@@ -503,8 +504,7 @@ function apiCall(endpoint) {
 }
 
 // 在请求本身上指定直连，不只依赖模块里的 DIRECT 规则；同时不跟随 3xx，免得接口再次搬家时
-// 把登录页 HTML 当成答复。字段名各家不同，均出自官方文档。Shadowrocket 没有公开的脚本 API
-// 文档，不传未经证实的字段，仍靠模块自带的规则直连。
+// 把登录页 HTML 当成答复。字段名各家不同，除 Shadowrocket 外均出自官方文档。
 function forceDirect(opts) {
   if (isQX) {
     opts.opts = { policy: "direct", redirection: false };
@@ -518,6 +518,11 @@ function forceDirect(opts) {
   } else if (isStash) {
     opts.headers["X-Stash-Selected-Proxy"] = "DIRECT";
     opts["auto-redirect"] = false;
+  } else if (isShadowrocket) {
+    // 没有公开的脚本 API 文档。两种写法分别取自 Sub-Store（X-Surge-Policy 请求头）和
+    // VirgilClyne 的脚本库（policy 字段），都带上；不认识的话就仍按模块规则直连。
+    opts.headers["X-Surge-Policy"] = "DIRECT";
+    opts.policy = "DIRECT";
   } else if (isSurge) {
     opts.policy = "DIRECT";
     opts["auto-redirect"] = false;
