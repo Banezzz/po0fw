@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const API = 'https://console.po0.io/modules/servers/penguin/api/firewall.php';
 const IP_HOSTS = ['43.142.1.200', '124.221.69.228'];
+const [PRIMARY, LEGACY] = IP_HOSTS.map((host) => (path) => `POST https://${host}/api/firewall/${path}`);
 const TOKEN = 'pgnfw_fixture0';
 const ITEM = `1467:${TOKEN}@0`;
 const CLIENTS = ['Surge', 'Stash', 'Shadowrocket', 'Loon', 'QX', 'Egern'];
@@ -131,7 +132,7 @@ for (const client of CLIENTS) {
     ['success', [applied], 1, /✅.*\n.*203\.0\.113\.0\/24 📌0 ←/],
     ['connection failure then success', [null, applied], 2, /✅/],
     ['server error then success', [json(503, {}), applied], 2, /✅/],
-    ['invalid token is not retried', [json(401, { code: 401, message: 'Unauthorized' })], 1, /HTTP 401 Unauthorized/],
+    ['invalid token: 302 from the IP endpoint, then a clear 401', [{ status: 302, body: '' }, json(401, { code: 401, message: 'Unauthorized' })], 2, /HTTP 401 Unauthorized/],
     ['slot conflict is not retried', [json(403, { message: 'slot conflict' })], 1, /已在其它槽位/],
     ['firewall disabled', [json(200, { enabled: false })], 1, /防火墙未启用/],
     ['success body without whitelist', [json(200, { code: 200 })], 1, /无法确认是否加白/],
@@ -143,8 +144,9 @@ for (const client of CLIENTS) {
       assert.equal(result.requests.length, requestCount);
       // Each retry moves on to the next endpoint, then wraps around.
       const expected = [
+        PRIMARY(`${TOKEN}/add?slot=0`),
         `GET ${API}?action=add&serviceId=1467&token=${TOKEN}&slot=0`,
-        ...IP_HOSTS.map((host) => `POST https://${host}/api/firewall/${TOKEN}/add?slot=0`),
+        LEGACY(`${TOKEN}/add?slot=0`),
       ];
       assert.deepEqual(
         result.requests.map(({ method, url }) => `${method} ${url}`),
@@ -156,19 +158,28 @@ for (const client of CLIENTS) {
     });
   }
 
-  test(`${client}: several machines, one pasted as a full link`, async () => {
-    const link = `${API}?action=add&serviceId=2000&token=${TOKEN}b`;
-    const { requests } = await simulate(client, [applied, applied], `${ITEM}|${link}`);
-    assert.deepEqual(requests.map(({ url }) => url), [
-      `${API}?action=add&serviceId=1467&token=${TOKEN}&slot=0`,
-      link,
+  test(`${client}: every accepted token format in one list`, async () => {
+    const tokens = [
+      `${TOKEN}a`,
+      `${TOKEN}b@1`,
+      `1467:${TOKEN}c`,
+      `${API}?action=add&serviceId=2000&token=${TOKEN}d`,
+      `https://${IP_HOSTS[0]}/api/firewall/${TOKEN}e/add?slot=2`,
+    ].join('|');
+    const { requests } = await simulate(client, Array(5).fill(applied), tokens);
+    assert.deepEqual(requests.map(({ method, url }) => `${method} ${url}`), [
+      PRIMARY(`${TOKEN}a/add`),
+      PRIMARY(`${TOKEN}b/add?slot=1`),
+      PRIMARY(`${TOKEN}c/add`),
+      PRIMARY(`${TOKEN}d/add`),
+      PRIMARY(`${TOKEN}e/add?slot=2`),
     ]);
   });
 
-  test(`${client}: token without serviceId uses the IP endpoints`, async () => {
+  test(`${client}: token without serviceId skips the console endpoint`, async () => {
     const { requests, message } = await simulate(client, [null, applied], TOKEN);
     assert.deepEqual(requests.map(({ method, url }) => `${method} ${url}`),
-      IP_HOSTS.map((host) => `POST https://${host}/api/firewall/${TOKEN}/add`));
+      [PRIMARY(`${TOKEN}/add`), LEGACY(`${TOKEN}/add`)]);
     assert.match(message, /✅/);
   });
 }
@@ -197,6 +208,7 @@ test('all install configurations route the API host directly', () => {
     ['po0-firewall-whitelist.sgmodule', /^DOMAIN,console\.po0\.io,DIRECT$/m],
     ['shadowrocket/po0-firewall-whitelist.srmodule', /^DOMAIN,console\.po0\.io,DIRECT$/m],
     ['loon/po0-firewall-whitelist.plugin', /^DOMAIN,console\.po0\.io,DIRECT$/m],
+    ['clash/override.yaml', /^ {2}- DOMAIN,console\.po0\.io,DIRECT$/m],
     ['stash/po0-firewall-whitelist.stoverride', /^ {2}- DOMAIN,console\.po0\.io,DIRECT$/m],
     ['quantumultx/po0-firewall-whitelist.snippet', /^host, console\.po0\.io, direct$/m],
     ['egern/po0-firewall-whitelist.yaml', /match: console\.po0\.io\n\s+policy: DIRECT$/m],
