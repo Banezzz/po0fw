@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const API = 'https://console.po0.io/modules/servers/penguin/api/firewall.php';
+const IP_HOSTS = ['43.142.1.200', '124.221.69.228'];
 const TOKEN = 'pgnfw_fixture0';
 const ITEM = `1467:${TOKEN}@0`;
 const CLIENTS = ['Surge', 'Stash', 'Shadowrocket', 'Loon', 'QX', 'Egern'];
@@ -140,10 +141,15 @@ for (const client of CLIENTS) {
     test(`${client}: ${name}`, async () => {
       const result = await simulate(client, responses);
       assert.equal(result.requests.length, requestCount);
-      for (const { method, url } of result.requests) {
-        assert.equal(method, 'GET');
-        assert.equal(url, `${API}?action=add&serviceId=1467&token=${TOKEN}&slot=0`);
-      }
+      // Each retry moves on to the next endpoint, then wraps around.
+      const expected = [
+        `GET ${API}?action=add&serviceId=1467&token=${TOKEN}&slot=0`,
+        ...IP_HOSTS.map((host) => `POST https://${host}/api/firewall/${TOKEN}/add?slot=0`),
+      ];
+      assert.deepEqual(
+        result.requests.map(({ method, url }) => `${method} ${url}`),
+        Array.from({ length: requestCount }, (_, i) => expected[i % expected.length]),
+      );
       assert.match(result.message, message);
       assert.ok(!result.message.includes(TOKEN), 'token leaked into notification');
       assert.ok(!result.logs.includes(TOKEN), 'token leaked into log');
@@ -159,10 +165,11 @@ for (const client of CLIENTS) {
     ]);
   });
 
-  test(`${client}: old token format asks for serviceId without a request`, async () => {
-    const { requests, message } = await simulate(client, [], TOKEN);
-    assert.equal(requests.length, 0);
-    assert.match(message, /缺 serviceId/);
+  test(`${client}: token without serviceId uses the IP endpoints`, async () => {
+    const { requests, message } = await simulate(client, [null, applied], TOKEN);
+    assert.deepEqual(requests.map(({ method, url }) => `${method} ${url}`),
+      IP_HOSTS.map((host) => `POST https://${host}/api/firewall/${TOKEN}/add`));
+    assert.match(message, /✅/);
   });
 }
 
@@ -195,5 +202,9 @@ test('all install configurations route the API host directly', () => {
     ['egern/po0-firewall-whitelist.yaml', /match: console\.po0\.io\n\s+policy: DIRECT$/m],
   ]) {
     assert.match(read(file), rule, file);
+    for (const host of IP_HOSTS) {
+      const ip = host.replaceAll('.', '\\.');
+      assert.match(read(file), new RegExp(`${ip}/32(,\\s*direct,\\s*no-resolve$|\\n\\s+policy: DIRECT\\n\\s+no_resolve: true$)`, 'im'), file);
+    }
   }
 });

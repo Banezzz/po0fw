@@ -9,8 +9,10 @@ tokens = input,"",tag=API tokens,desc=每台机器写成 serviceId:token，如 1
 notify = select,"change","always","fail","off",tag=通知方式,desc=change：出口或加白状态变了才通知（默认，平时静默）；always：每次运行都通知（排查「到底有没有自动执行」时用）；fail：没全部成功才通知；off：不通知
 
 [Rule]
-# 加白接口必须直连，服务端才能看到真实出口 IP；接口在 Cloudflare 后面，只能按域名写
+# 加白接口必须直连，服务端才能看到真实出口 IP；主用接口按域名写，备用接口按 IP 写
 DOMAIN,console.po0.io,DIRECT
+IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
+IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
 
 [Script]
 cron "*/10 * * * *" script-path=https://raw.githubusercontent.com/Banezzz/po0fw/main/scripts/po0-firewall-whitelist.js, timeout=240, tag=po0-fw-cron, argument=[{tokens},{notify}]

@@ -6,10 +6,10 @@
  * 因此 Egern 不复用共享脚本 scripts/po0-firewall-whitelist.js，而是本独立文件。
  * 两者业务逻辑保持一致——改动加白/槽位/通知策略时请同步修改两份。
  *
- * 行为：GET https://console.po0.io/modules/servers/penguin/api/firewall.php
- *   ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]，把本机当前出口 IP 加白。
- *   必须用 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）。
- *   旧接口 124.221.69.228/api/firewall/<token>/add 已废弃。
+ * 行为：把本机当前出口 IP 加白。主用 GET https://console.po0.io/modules/servers/penguin/
+ *   api/firewall.php?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]；备用 POST
+ *   43.142.1.200 与 124.221.69.228 的 /api/firewall/<token>/add[?slot=N]，不需要 serviceId。
+ *   每次重试换下一个地址。接口细节见共享脚本的文件头。
  *   配置来自模块参数 tokens（ctx.env.tokens），每台机器一项 serviceId:token
  *   （如 1467:pgnfw_xxx），也可直接粘贴整条加白链接；可带 @槽位 后缀钉固定坑位。
  *   成功时（2026-12-21 实测）与旧接口同一格式，解析逻辑与共享脚本的 normalize() 一致；
@@ -23,6 +23,7 @@
  */
 
 const API_URL = "https://console.po0.io/modules/servers/penguin/api/firewall.php";
+const IP_API_URLS = ["https://43.142.1.200/api/firewall/", "https://124.221.69.228/api/firewall/"];
 const STORE_PREFIX = "po0_fw_";
 const HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
 
@@ -57,7 +58,7 @@ function withTimeout(promise, ms) {
 // 分隔符兼容 , | ; 、 空白。每段三种写法（与共享脚本的 parseItems() 一致）：
 //   1467:pgnfw_xxx[@槽位]   serviceId:token
 //   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条链接
-//   pgnfw_xxx[@槽位]         旧写法，缺 serviceId，sid 为 null，运行时报错提示
+//   pgnfw_xxx[@槽位]         旧写法，没有 serviceId，sid 为 null，只走 IP 接口
 function parseTokens(raw) {
   const out = [];
   String(raw || "")
@@ -154,7 +155,7 @@ function normalize(status, body) {
     };
   }
   if (status >= 300 && status < 400) {
-    return { error: "接口返回跳转（HTTP " + status + "），po0 可能又换了接口地址" };
+    return { error: "接口返回跳转（HTTP " + status + "），多半是 token 无效，或接口又换了地址" };
   }
   if (!obj) return { error: "响应不是 JSON（HTTP " + status + "）: " + String(body || "").slice(0, 80) };
 
@@ -201,19 +202,32 @@ function normalize(status, body) {
   return st;
 }
 
-async function apiCall(ctx, item) {
-  let url =
-    API_URL +
-    "?action=add&serviceId=" + encodeURIComponent(item.sid) +
-    "&token=" + encodeURIComponent(item.token);
-  if (item.slot !== null && item.slot !== undefined && item.slot !== "") {
-    url += "&slot=" + encodeURIComponent(item.slot);
+// 与共享脚本的 endpointsFor() 一致：第 n 次尝试用第 n 个，用完从头轮
+function endpointsFor(item) {
+  const token = encodeURIComponent(item.token);
+  const hasSlot = item.slot !== null && item.slot !== undefined && item.slot !== "";
+  const slot = hasSlot ? "slot=" + encodeURIComponent(item.slot) : "";
+  const list = IP_API_URLS.map(function (base) {
+    return { method: "post", url: base + token + "/add" + (slot ? "?" + slot : "") };
+  });
+  if (item.sid) {
+    list.unshift({
+      method: "get", // 主用接口只认 GET
+      url:
+        API_URL + "?action=add&serviceId=" + encodeURIComponent(item.sid) +
+        "&token=" + token + (slot ? "&" + slot : ""),
+    });
   }
+  return list;
+}
+
+async function apiCall(ctx, endpoint) {
   let resp;
   try {
     resp = await withTimeout(
-      ctx.http.get(url, {
+      ctx.http[endpoint.method](endpoint.url, {
         headers: { Accept: "application/json" },
+        body: endpoint.method === "post" ? "" : undefined,
         timeout: 10000,
         policy: "DIRECT", // 不只依赖模块里的 DIRECT 规则
         redirect: "manual", // 接口再次搬家时直接看到 3xx，而不是把登录页当成答复
@@ -247,10 +261,11 @@ function sameC24(a, b) {
 // 只对传输层失败和 5xx 重试：切网瞬间第一发常被掐断，退避后往往就落在已稳定的接口上。
 // 服务端给出的 4xx 明确答复（token 错、槽位冲突）重试没有意义。
 async function apiCallWithRetry(ctx, item) {
-  let r = await apiCall(ctx, item);
+  const endpoints = endpointsFor(item);
+  let r = await apiCall(ctx, endpoints[0]);
   for (let attempt = 1; attempt < MAX_ATTEMPTS && r.error && !r.final; attempt++) {
     await delay(RETRY_BASE_MS * attempt);
-    r = await apiCall(ctx, item);
+    r = await apiCall(ctx, endpoints[attempt % endpoints.length]);
   }
   return r;
 }
@@ -258,14 +273,6 @@ async function apiCallWithRetry(ctx, item) {
 async function ensure(ctx, item, index, cellular) {
   const kvState = STORE_PREFIX + index;
   const kvHist = STORE_PREFIX + "hist_" + index;
-  if (!item.sid) {
-    return {
-      kvState: kvState,
-      kvHist: kvHist,
-      slot: item.slot,
-      st: { error: "缺 serviceId：写成 1467:pgnfw_你的token（数字换成你的 serviceId），或直接粘贴面板里那整条加白链接" },
-    };
-  }
   const st = await apiCallWithRetry(ctx, item);
   if (st.applied) {
     const hist = readHistory(ctx, kvHist);

@@ -6,19 +6,29 @@
 
 ## ⚠️ 2026-12 加白接口迁移（老用户必看）
 
-po0 把加白接口换了，旧的 `https://124.221.69.228/api/firewall/<token>/add` 已废弃，新接口是：
+po0 面板现在给的加白接口是：
 
 ```
 GET https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=<数字>&token=<pgnfw_...>
 ```
 
-> 上游 [reallinzc/po0fw](https://github.com/reallinzc/po0fw) 2026-12-22 版改用的 `https://43.142.1.200/api/firewall/<token>/add` 不是这个接口。2026-12-23 实测，它和旧的 `124.221.69.228` 对任何路径都返回 `302`，跳到 `https://console.po0.io`，都不能再用来加白，所以本仓库没有采用，也没有保留旧接口回退。
+三个地址都能用，写的是同一份白名单，返回格式也相同（2026-12-23 用真 token 从国内直连实测）：
 
-脚本和各客户端的规则已经跟着改了。**模块 / 插件本身会自动更新，但你填的参数要改一次**：
+| | `console.po0.io`（主用） | `43.142.1.200` / `124.221.69.228`（备用） |
+|---|---|---|
+| 参数 | `serviceId` + `token` | 只要 `token`（放在路径里） |
+| 方法 | 只认 GET | GET / POST 都行 |
+| 线路 | 经 Cloudflare，单次约 1.2–1.7 秒 | 直连 IP，单次约 0.4 秒 |
+| 出口 | 可能走 IPv6 | 只会是 IPv4 |
+| token 无效时 | `401` | `302` 跳到 `console.po0.io`（不是接口下线） |
 
-1. **配置项格式变了**：每台机器从 `pgnfw_xxx` 改成 `serviceId:token`，例如 `1467:pgnfw_xxx`。两项都在面板给的加白链接里：`serviceId=` 后面的数字、`token=` 后面的 `pgnfw_` 串。多台机器照旧用逗号（Shadowrocket 用 `|`）分割，槽位照旧加在末尾：`1467:pgnfw_xxx@0`。嫌麻烦也可以**直接把整条加白链接粘进去**，脚本会自己拆。还是旧写法的话，结果里会提示「缺 serviceId」。
-2. **直连规则变了**：新接口在 Cloudflare 后面，IP 不固定，规则从 `IP-CIDR,124.221.69.228/32,DIRECT` 换成 `DOMAIN,console.po0.io,DIRECT`。模块 / 插件自带的已更新；**自己手写过这条规则的地方（Clash 覆写、QX `[filter_local]`、主配置）要手动改**。
-3. **请求方法变了**：必须用 GET。实测 POST 不读 URL 上的参数，会回 `400 serviceId is required`。用 MacroDroid 等手动发请求的，把方法从 POST 改成 GET。
+各客户端模块先请求主用接口，传输失败、5xx 或返回异常时，重试会依次换到两个备用地址。Clash 的脚本只用主用接口。
+
+脚本和各客户端的规则已经跟着改了。**模块 / 插件要刷新到最新，参数建议改一次**：
+
+1. **配置项格式变了**：每台机器从 `pgnfw_xxx` 改成 `serviceId:token`，例如 `1467:pgnfw_xxx`。两项都在面板给的加白链接里：`serviceId=` 后面的数字、`token=` 后面的 `pgnfw_` 串。多台机器照旧用逗号（Shadowrocket 用 `|`）分割，槽位照旧加在末尾：`1467:pgnfw_xxx@0`。嫌麻烦也可以**直接把整条加白链接粘进去**，脚本会自己拆。还是旧写法 `pgnfw_xxx` 也能用，但只走两个备用接口。（Clash 脚本必须写 serviceId。）
+2. **直连规则变了**：新接口在 Cloudflare 后面，IP 不固定，规则要按域名写 `DOMAIN,console.po0.io,DIRECT`；备用接口另需 `IP-CIDR,43.142.1.200/32` 和 `IP-CIDR,124.221.69.228/32` 两条直连。模块 / 插件自带的已更新；**自己手写过这条规则的地方（Clash 覆写、QX `[filter_local]`、主配置）要手动改**。
+3. **请求方法变了**：`console.po0.io` 必须用 GET。实测 POST 不读 URL 上的参数，会回 `400 serviceId is required`。用 MacroDroid 等手动发请求的，把方法从 POST 改成 GET。
 4. **Clash 脚本**：`po0fw.conf` / `po0fw.json` 里的 `PO0FW_API` / `api` 删掉或改成新地址（脚本检测到旧 IP 会自动换掉）。以前配过 `pinned` 的改回 `strict`：新证书是 Cloudflare 签发的正常证书，而且会轮换，钉住的指纹迟早对不上。
 
 **实测结果**（2026-12-21）：
@@ -41,7 +51,7 @@ GET https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&s
 
 - **多机器**：`tokens` 参数里每台机器一项 `serviceId:token`（如 `1467:pgnfw_xxx`，也可直接贴整条加白链接），多项用逗号分割（Shadowrocket 模块参数须用 `|`）。
 - **无脑上报**：每次直接 GET 上报当前出口 IP，服务端对重复 IP 幂等（不重复占坑、不推进淘汰）。白名单上限 5 个、写满按写入时间先进先出自动淘汰。
-- **请求强制直连**：除模块自带的 `DOMAIN,console.po0.io,DIRECT` 规则外，Surge / Stash / Loon / Quantumult X / Egern 上还在请求选项里直接指定直连，并且不跟随跳转。Shadowrocket 没有公开的脚本 API 文档，只靠模块规则。
+- **请求强制直连**：除模块自带的直连规则外，Surge / Stash / Loon / Quantumult X / Egern 上还在请求选项里直接指定直连，并且不跟随跳转。Shadowrocket 没有公开的脚本 API 文档，只靠模块规则。
 - **C 段加白**：服务端按 /24 段加白并回显（`x.x.x.0/24`），同段内换 IP 不消耗新坑位；脚本匹配兼容精确 IP 与 /24 段混杂格式。
 - **自动自愈**：被 FIFO 淘汰挤出白名单的设备，由其自身 cron/事件在几分钟内自动补回；蜂窝写入的 IP 在面板上有 📶 标记。
 - **即时响应**：network-changed 事件即时触发 + 每 10 分钟 cron 兜底。事件触发后先等 2 秒让接口稳定再上报，避免第一发就撞上切网。

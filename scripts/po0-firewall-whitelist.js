@@ -3,20 +3,21 @@
  * 兼容：Surge / Stash / Shadowrocket / Loon / Quantumult X
  * （Egern 运行模型不同，用独立的 egern/po0-firewall-whitelist.js）
  *
- * 接口（2026-12 起，旧的 https://124.221.69.228/api/firewall/<token>/add 已废弃）：
- *   GET https://console.po0.io/modules/servers/penguin/api/firewall.php
- *       ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
- *   把"当前请求源 IP"加入该服务的白名单。
- *   已实测：必须用 GET。POST 不读 URL 上的参数，会直接回
- *   400 {"code":400,"message":"serviceId is required"}；token 不对回
- *   401 {"code":401,"message":"Unauthorized"}。
+ * 接口（2026-12-23 用真 token 实测，三个地址背后是同一份白名单，返回格式也相同）：
+ *   主用  GET  https://console.po0.io/modules/servers/penguin/api/firewall.php
+ *              ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
+ *   备用  POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
+ *   备用  POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]
+ *   都是把"当前请求源 IP"加入白名单。主用接口必须用 GET，POST 会回 400 serviceId is
+ *   required；token 不对回 401 {"code":401,"message":"Unauthorized"}。
+ *   备用接口不需要 serviceId；token 不对时不回 401，而是 302 跳到 console.po0.io，
+ *   别把这个 302 当成接口下线。每次重试换下一个地址，见 endpointsFor()。
  *   成功时（2026-12-21 实测）与旧接口同一格式：
  *   {enabled, whitelist:[{ip,slot}], limit, currentIp}，条目仍带槽位信息。
  *   normalize() 也兼容外面再包一层 {code, message, data:{...}}；返回里缺 whitelist
  *   或 currentIp 时不算成功，标 ⚠️ 并把（抹掉 token 的）原文写进脚本日志。
  *   slot 参数沿用旧语义原样透传。
- * 接口挂在 Cloudflare 后面，证书是正常 CA 证书；直连规则必须按域名写，
- *   不能再用 IP-CIDR。
+ * 直连规则：主用接口在 Cloudflare 后面，按域名写；两个备用接口按 IP-CIDR 写。
  * 加白粒度为 C 段（/24，新旧接口都实测过）：whitelist 条目和 currentIp 可能被
  *   归一化成 x.x.x.0/24；脚本用 sameC24() 做匹配，兼容精确 IP 与 /24 段混杂。
  *
@@ -25,7 +26,7 @@
  *   1467:pgnfw_xxx@0          同上，并钉在 0 号槽位
  *   https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=1467&token=pgnfw_xxx
  *                             直接粘贴面板给的整条加白链接也行
- *   pgnfw_xxx                 旧写法，缺 serviceId，运行时会报错提示补上
+ *   pgnfw_xxx                 旧写法，没有 serviceId，只用两个备用接口
  *
  * 策略：
  * - 每次直接请求上报当前出口 IP，蜂窝与 WiFi/有线同等处理。
@@ -63,6 +64,7 @@
 var INLINE_TOKENS = "";
 
 var API_URL = "https://console.po0.io/modules/servers/penguin/api/firewall.php";
+var IP_API_URLS = ["https://43.142.1.200/api/firewall/", "https://124.221.69.228/api/firewall/"];
 var STORE_PREFIX = "po0_fw_";
 var TOKENS_KEY = "po0fw_tokens";
 var HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
@@ -408,7 +410,7 @@ function normalize(status, body) {
     };
   }
   if (status >= 300 && status < 400) {
-    return { error: "接口返回跳转（HTTP " + status + "），po0 可能又换了接口地址" };
+    return { error: "接口返回跳转（HTTP " + status + "），多半是 token 无效，或接口又换了地址" };
   }
   if (!obj) return { error: "响应不是 JSON（HTTP " + status + "）: " + String(body || "").slice(0, 80) };
 
@@ -459,24 +461,38 @@ function normalize(status, body) {
   return st;
 }
 
-function apiCall(item) {
-  // 新接口只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
-  var url =
-    API_URL +
-    "?action=add&serviceId=" + encodeURIComponent(item.sid) +
-    "&token=" + encodeURIComponent(item.token);
-  if (item.slot !== null && item.slot !== undefined && item.slot !== "") {
-    url += "&slot=" + encodeURIComponent(item.slot);
+// 按尝试顺序列出这台机器能用的接口，第 n 次尝试用第 n 个，用完从头轮。
+// 主用接口要 serviceId，旧写法没有，只能走 IP 接口。
+function endpointsFor(item) {
+  var token = encodeURIComponent(item.token);
+  var hasSlot = item.slot !== null && item.slot !== undefined && item.slot !== "";
+  var slot = hasSlot ? "slot=" + encodeURIComponent(item.slot) : "";
+  var list = IP_API_URLS.map(function (base) {
+    return { method: "POST", url: base + token + "/add" + (slot ? "?" + slot : "") };
+  });
+  if (item.sid) {
+    list.unshift({
+      // 主用接口只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
+      method: "GET",
+      url:
+        API_URL + "?action=add&serviceId=" + encodeURIComponent(item.sid) +
+        "&token=" + token + (slot ? "&" + slot : ""),
+    });
   }
+  return list;
+}
+
+function apiCall(endpoint) {
   var opts = {
-    url: url,
+    url: endpoint.url,
     headers: { Accept: "application/json" },
     // Loon 的 timeout 单位是毫秒（官方文档默认 5000），其余客户端是秒。
     // 这里直接写 10，在 Loon 上就是 10 毫秒，连 TLS 握手都来不及，每次请求都会"超时"。
     timeout: isLoon ? 10000 : 10, // 认这个字段的客户端会先于 JS 层（12s）超时给出错误
   };
+  if (endpoint.method === "POST") opts.body = "";
   forceDirect(opts);
-  return httpRequest("GET", opts).then(function (r) {
+  return httpRequest(endpoint.method, opts).then(function (r) {
     if (r.error) return { error: r.error };
     return normalize(Number(r.status) || 0, r.body);
   });
@@ -484,7 +500,7 @@ function apiCall(item) {
 
 // 在请求本身上指定直连，不只依赖模块里的 DIRECT 规则；同时不跟随 3xx，免得接口再次搬家时
 // 把登录页 HTML 当成答复。字段名各家不同，均出自官方文档。Shadowrocket 没有公开的脚本 API
-// 文档，不传未经证实的字段，仍靠模块自带的 DOMAIN 规则直连。
+// 文档，不传未经证实的字段，仍靠模块自带的规则直连。
 function forceDirect(opts) {
   if (isQX) {
     opts.opts = { policy: "direct", redirection: false };
@@ -507,7 +523,8 @@ function forceDirect(opts) {
 // 只对传输层失败和 5xx 重试：切网瞬间第一发常被隧道重建掐断，退避后往往就落在
 // 已经稳定的接口上。服务端给出的 4xx 明确答复（token 错、槽位冲突）重试没有意义。
 function apiCallWithRetry(item, attempt, label) {
-  return apiCall(item).then(function (r) {
+  var endpoints = endpointsFor(item);
+  return apiCall(endpoints[(attempt - 1) % endpoints.length]).then(function (r) {
     if (r.error) trace(label + " attempt " + attempt + "/" + MAX_ATTEMPTS + " failed: " + r.error);
     if (!r.error || r.final || attempt >= MAX_ATTEMPTS) return r;
     return delay(RETRY_WAITS_MS[attempt - 1]).then(function () {
@@ -522,13 +539,6 @@ function ensureWhitelisted(item, index) {
   var cellular = onCellular();
   var ctx = { kvState: kvState, kvHist: kvHist, slot: item.slot };
 
-  // 缺 serviceId 的旧写法：不发请求，直接提示怎么改
-  if (!item.sid) {
-    ctx.st = {
-      error: "缺 serviceId：写成 1467:pgnfw_你的token（数字换成你的 serviceId），或直接粘贴面板里那整条加白链接",
-    };
-    return Promise.resolve(ctx);
-  }
   // 服务端对重复 IP 幂等，直接请求 add 即可，无需先查
   return apiCallWithRetry(item, 1, "#" + (index + 1)).then(function (st) {
     if (st.applied) {
@@ -626,7 +636,7 @@ function report(results) {
 // 分隔符兼容 , | ; 、 空白（整条链接里没有这些字符，可以安全切开）。每段三种写法：
 //   1467:pgnfw_xxx[@槽位]   serviceId:token（冒号也认全角）
 //   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条链接
-//   pgnfw_xxx[@槽位]         旧写法，缺 serviceId，sid 为 null，运行时报错提示
+//   pgnfw_xxx[@槽位]         旧写法，没有 serviceId，sid 为 null，只走 IP 接口
 // 认不出的段（如未修改的占位提示）直接忽略。
 function parseItems(raw) {
   var out = [];
