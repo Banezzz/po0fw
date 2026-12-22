@@ -1,8 +1,8 @@
 ﻿{
-  "_comment_tokens": "每台机器一项 serviceId:token（如 1467:pgnfw_xxx，两项都在面板加白链接里），多台用竖杠或逗号分割；也可直接贴整条加白链接。常住同一出口的机器（如家里的 Windows）才加 @槽位，会移动的设备一律不加——详见 clash/README.md 的「槽位策略」。",
-  "tokens": "1467:pgnfw_第一台@0|2000:pgnfw_第二台@0",
+  "_comment_tokens": "每台机器一项 pgnfw_ token，多台用竖杠或逗号分割；可选在前面加 serviceId（如 1467:pgnfw_xxx），多一个 console.po0.io 备用接口；也可直接贴整条加白链接。常住同一出口的机器（如家里的 Windows）才加 @槽位，会移动的设备一律不加——详见 clash/README.md 的「槽位策略」。",
+  "tokens": "pgnfw_第一台@0|pgnfw_第二台@0",
 
-  "_comment_tls": "strict | pinned | insecure。新接口 console.po0.io 在 Cloudflare 后面、证书正常，保持 strict。以前为裸 IP 配过 pinned 的改回 strict：Cloudflare 会轮换证书，钉住的指纹迟早对不上。",
+  "_comment_tls": "strict | pinned | insecure。三个接口的证书都正常，保持 strict。以前配过 pinned 的改回 strict：证书会轮换，钉住的指纹迟早对不上。",
   "tls": "strict",
   "pin": "",
 
@@ -10,7 +10,7 @@
   "notify": "change",
 
   "_comment_optional": "以下都可以不填，留空即用默认值。",
-  "api": "https://console.po0.io/modules/servers/penguin/api/firewall.php",
+  "api": "",
   "timeoutSec": 12,
   "maxAttempts": 3,
   "retryBaseSec": 2,

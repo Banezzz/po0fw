@@ -11,13 +11,16 @@
     .\po0fw.ps1              正常上报（任务计划程序里用这个）
     .\po0fw.ps1 -Show        上报并把结果打到控制台（手动排错用）
     .\po0fw.ps1 -ShowPin     打印服务端证书的 SHA-256 指纹，用于配置 pin
-                             （新接口在 Cloudflare 后面，证书会轮换，一般不要钉）
+                             （证书会轮换，一般不要钉）
 
-  接口（2026-12 起）：GET https://console.po0.io/modules/servers/penguin/api/firewall.php
-    ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
-  必须用 GET：POST 不读 URL 上的参数，会回 400 serviceId is required。
-  旧接口 https://124.221.69.228/api/firewall/<token>/add 已废弃。
-  本脚本没有强制 IPv4：网络有 IPv6 时服务端可能记下 IPv6 出口，结果里会标 ⚠️。
+  接口（每次重试换下一个；三个地址写的是同一份白名单）：
+    主用 POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
+    备用 GET  https://console.po0.io/modules/servers/penguin/api/firewall.php
+              ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]（填了 serviceId 才用）
+    备用 POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]
+  两个 IP 接口在 token 无效时回 302 跳到 console.po0.io，不代表接口下线。
+  本脚本没有强制 IPv4：换到 console 接口时，网络有 IPv6 的话服务端可能记下 IPv6 出口，
+  结果里会标 ⚠️。IP 接口没有这个问题。
 
   配置：同目录的 po0fw.json，见 po0fw.json.example。
 
@@ -120,9 +123,13 @@ if ($script:CertTypeReady) { $script:CertCallback = [Po0FwCertV2]::Callback }
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $ConfigPath) { $ConfigPath = Join-Path $scriptDir 'po0fw.json' }
 
+$apiPrimary = 'https://43.142.1.200/api/firewall'
+$apiConsole = 'https://console.po0.io/modules/servers/penguin/api/firewall.php'
+$apiLegacy = 'https://124.221.69.228/api/firewall'
+
 $cfg = @{
   tokens       = ''
-  api          = 'https://console.po0.io/modules/servers/penguin/api/firewall.php'
+  api          = ''            # 自定义接口，只认 console 那种 ?serviceId=&token= 格式
   tls          = 'strict'      # strict | pinned | insecure
   pin          = ''
   notify       = 'change'      # change | always | fail | off（默认 change，跟 Shadowrocket 一样）
@@ -150,9 +157,9 @@ if (Test-Path -LiteralPath $ConfigPath) {
   }
 }
 
-# 旧配置里可能还留着裸 IP 的 api，那个接口已经废弃
-if ([string]$cfg.api -match '124\.221\.69\.228') {
-  $cfg.api = 'https://console.po0.io/modules/servers/penguin/api/firewall.php'
+# 旧配置里写着已知接口的地址时忽略，照常用上面三个
+if ([string]$cfg.api -match '43\.142\.1\.200|console\.po0\.io|124\.221\.69\.228') {
+  $cfg.api = ''
 }
 
 if (-not $cfg.stateDir) {
@@ -248,20 +255,20 @@ try {
 # 返回 @{ code = <int或0>; body = <string>; error = <string> }
 # code 为 0 表示传输层失败（连不上 / 超时 / 证书不过），调用方会重试。
 function Invoke-Po0Post {
-  param([string]$Url)
+  param([string]$Method, [string]$Url)
 
   $result = @{ code = 0; body = ''; error = '' }
   try {
     $req = [System.Net.HttpWebRequest]::CreateHttp($Url)
-    # 新接口只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
-    $req.Method = 'GET'
+    $req.Method = $Method
+    if ($Method -eq 'POST') { $req.ContentLength = 0 }
     $req.Accept = 'application/json'
     $req.Timeout = [int]$cfg.timeoutSec * 1000
     $req.ReadWriteTimeout = [int]$cfg.timeoutSec * 1000
     $req.AllowAutoRedirect = $false
     $req.UserAgent = 'po0fw-ps'
     # 绕过系统代理。注意 TUN 模式绕不过去，那要靠 Clash 里的
-    # DOMAIN,console.po0.io,DIRECT 规则（见 override.yaml）。
+    # DIRECT 规则（见 override.yaml）。
     $req.Proxy = $null
     # 三种模式的判断都在 C# 校验器里，strict 也走它（返回 errors == None）。
     # C# 编译失败时留空，退回系统默认校验（等价于 strict）。
@@ -294,11 +301,15 @@ function Invoke-Po0Post {
 
 # 只对传输层失败重试；服务端给了明确答复（含 401 token 错、403 槽位冲突）就不再试
 function Invoke-Po0PostWithRetry {
-  param([string]$Url)
+  # 传输失败、3xx、5xx 才重试，每次换下一个接口；IP 接口对无效 token 只回 302，
+  # 换到 console 才会得到明确的 401。
+  param([object[]]$Endpoints)
   $attempt = 1
   while ($true) {
-    $r = Invoke-Po0Post -Url $Url
-    if ($r.code -ne 0) { return $r }
+    $e = $Endpoints[($attempt - 1) % $Endpoints.Count]
+    $r = Invoke-Po0Post -Method $e.method -Url $e.url
+    $retryable = $r.code -eq 0 -or ($r.code -ge 300 -and $r.code -lt 400) -or $r.code -ge 500
+    if (-not $retryable) { return $r }
     if ($attempt -ge [int]$cfg.maxAttempts) { return $r }
     Start-Sleep -Seconds ([int]$cfg.retryBaseSec * $attempt)
     $attempt++
@@ -308,7 +319,7 @@ function Invoke-Po0PostWithRetry {
 # ---------- -ShowPin ----------
 
 if ($ShowPin) {
-  $u = [uri]([string]$cfg.api)
+  $u = [uri]$(if ($cfg.api) { [string]$cfg.api } else { $apiPrimary })
   $probe = '{0}://{1}/' -f $u.Scheme, $u.Authority
   [Po0FwCertV2]::Mode = 'insecure'      # 取指纹时先放行，否则自签证书连不上
   [Po0FwCertV2]::LastFingerprint = ''
@@ -339,8 +350,8 @@ if ($ShowPin) {
 # ---------- 主流程 ----------
 
 if (-not $cfg.tokens) {
-  Write-Log "❌ 未配置 token：在 $ConfigPath 的 tokens 字段填入 serviceId:pgnfw_token（如 1467:pgnfw_xxx）"
-  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body "在 $ConfigPath 的 tokens 字段填入 serviceId:pgnfw_token（如 1467:pgnfw_xxx）"
+  Write-Log "❌ 未配置 token：在 $ConfigPath 的 tokens 字段填入 pgnfw_token（如 pgnfw_xxx）"
+  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body "在 $ConfigPath 的 tokens 字段填入 pgnfw_token（如 pgnfw_xxx）"
   exit 2
 }
 if (@('strict', 'pinned', 'insecure') -notcontains $cfg.tls) {
@@ -376,15 +387,16 @@ function Get-Prop {
 
 function Hide-Token { param([string]$Text) return ($Text -replace 'pgnfw_[0-9A-Za-z]+', 'pgnfw_***') }
 
-# 分隔符兼容 , | ; 和空白。每段三种写法：
-#   1467:pgnfw_xxx[@槽位]   serviceId:token
-#   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条加白链接
-#   pgnfw_xxx[@槽位]         旧写法，缺 serviceId，会报错提示
+# 分隔符兼容 , | ; 和空白。每段几种写法：
+#   pgnfw_xxx[@槽位]         只填 token，只走两个 IP 接口
+#   1467:pgnfw_xxx[@槽位]   serviceId:token，多一个 console 备用接口
+#   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   console 整条链接
+#   .../api/firewall/pgnfw_xxx/add[?slot=0]                              IP 接口整条链接
 # 必须用 @() 包住：只剩一项时管道会返回标量，StrictMode 下对它取 .Count 会直接抛错。
 $items = @(([string]$cfg.tokens) -split '[,|;\s]+' | Where-Object { $_ -match 'pgnfw_' })
 if ($items.Count -eq 0) {
-  Write-Log '❌ tokens 里没有合法的配置项（应为 1467:pgnfw_xxx 这种 serviceId:token）'
-  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body 'tokens 里没有合法的 serviceId:pgnfw_token'
+  Write-Log '❌ tokens 里没有合法的配置项（应为 pgnfw_xxx 或 1467:pgnfw_xxx）'
+  Show-Po0Notify -Status error -Subtitle '未配置 token' -Body 'tokens 里没有合法的 pgnfw_token'
   exit 2
 }
 
@@ -398,7 +410,7 @@ foreach ($item in $items) {
   $sid = ''
   $token = ''
   $slot = ''
-  if ($item -match '[?&]token=(pgnfw_[0-9A-Za-z]+)') {
+  if ($item -match '(?:[?&]token=|/api/firewall/)(pgnfw_[0-9A-Za-z]+)') {
     $token = $Matches[1]
     if ($item -match '[?&]serviceId=(\d+)') { $sid = $Matches[1] }
     if ($item -match '[?&]slot=(\d+)') { $slot = $Matches[1] }
@@ -418,14 +430,24 @@ foreach ($item in $items) {
   $applied = $false
   $currentIp = ''
 
-  if (-not $sid) {
-    $lines.Add("$head ❌ 缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或粘贴面板里整条加白链接")
-    Write-Log "$head 缺 serviceId（旧写法 pgnfw_xxx 已不够用）"
+  if ($cfg.api -and -not $sid) {
+    $lines.Add("$head ❌ 缺 serviceId：设了 api 时必须写成 1467:pgnfw_xxx（数字换成你的）")
+    Write-Log "$head 缺 serviceId（api 自定义接口需要）"
   } else {
-    $url = '{0}?action=add&serviceId={1}&token={2}' -f ([string]$cfg.api), $sid, [uri]::EscapeDataString($token)
-    if ($slot) { $url += '&slot=' + [uri]::EscapeDataString($slot) }
+    $slotArg = if ($slot) { 'slot=' + [uri]::EscapeDataString($slot) } else { '' }
+    $query = '?action=add&serviceId={0}&token={1}' -f $sid, $token
+    if ($slotArg) { $query += '&' + $slotArg }
+    $ipPath = "/$token/add"
+    if ($slotArg) { $ipPath += '?' + $slotArg }
+    if ($cfg.api) {
+      $endpoints = @(@{ method = 'GET'; url = [string]$cfg.api + $query })
+    } else {
+      $endpoints = @(@{ method = 'POST'; url = $apiPrimary + $ipPath })
+      if ($sid) { $endpoints += @{ method = 'GET'; url = $apiConsole + $query } }
+      $endpoints += @{ method = 'POST'; url = $apiLegacy + $ipPath }
+    }
 
-    $r = Invoke-Po0PostWithRetry -Url $url
+    $r = Invoke-Po0PostWithRetry -Endpoints $endpoints
 
     if ($r.code -eq 0) {
       $lines.Add("$head ❌ 请求失败: $(Hide-Token $r.error)")
@@ -454,6 +476,9 @@ foreach ($item in $items) {
       } elseif ($r.code -eq 403) {
         $lines.Add("$head ❌ HTTP 403 $msg（槽位冲突时需先去面板删旧槽位；没有 message 多半是被 Cloudflare 拦了）")
         Write-Log "$head HTTP 403: $snippet"
+      } elseif ($r.code -ge 300 -and $r.code -lt 400) {
+        $lines.Add("$head ❌ HTTP $($r.code) 接口返回跳转，多半是 token 无效，或接口又换了地址")
+        Write-Log "$head HTTP $($r.code)（跳转）"
       } elseif ($r.code -lt 200 -or $r.code -ge 300) {
         $lines.Add("$head ❌ HTTP $($r.code) $msg")
         Write-Log "$head HTTP $($r.code): $snippet"

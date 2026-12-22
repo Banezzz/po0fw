@@ -13,12 +13,14 @@
 #   ./po0fw.sh            正常上报（cron 里用这个）
 #   ./po0fw.sh -v         上报并把结果打到 stdout（手动排错用）
 #   ./po0fw.sh --pin      打印服务端证书的公钥指纹，用于配置 PO0FW_PIN
-#                         （新接口在 Cloudflare 后面，证书会轮换，一般不要钉）
+#                         （证书会轮换，一般不要钉）
 #
-# 接口（2026-12 起）：GET https://console.po0.io/modules/servers/penguin/api/firewall.php
-#   ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
-# 必须用 GET：POST 不读 URL 上的参数，会回 400 serviceId is required。
-# 旧接口 https://124.221.69.228/api/firewall/<token>/add 已废弃。
+# 接口（每次重试换下一个；三个地址写的是同一份白名单）：
+#   主用 POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
+#   备用 GET  https://console.po0.io/modules/servers/penguin/api/firewall.php
+#             ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]（填了 serviceId 才用）
+#   备用 POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]
+# 两个 IP 接口在 token 无效时回 302 跳到 console.po0.io，不代表接口下线。
 #
 # 配置：同目录的 po0fw.conf，或直接用环境变量。见 po0fw.conf.example。
 #
@@ -35,10 +37,15 @@ po0fw_notify() { :; }
 # shellcheck source=/dev/null
 [ -f "$SELF_DIR/po0fw.notify.sh" ] && . "$SELF_DIR/po0fw.notify.sh"
 
-API_URL="${PO0FW_API:-https://console.po0.io/modules/servers/penguin/api/firewall.php}"
-# 旧配置里可能还留着 PO0FW_API="https://124.221.69.228/api/firewall"，那个接口已经废弃
-case "$API_URL" in *124.221.69.228*) API_URL="https://console.po0.io/modules/servers/penguin/api/firewall.php" ;; esac
-# 接口在 Cloudflare 后面，同时有 IPv4 / IPv6 地址。走 IPv6 的话服务端记下的是 IPv6 出口，
+API_PRIMARY="https://43.142.1.200/api/firewall"
+API_CONSOLE="https://console.po0.io/modules/servers/penguin/api/firewall.php"
+API_LEGACY="https://124.221.69.228/api/firewall"
+# 自定义接口：只认 console 那种 ?serviceId=&token= 格式，设了就只用它。
+# 旧配置里写着已知接口的地址时忽略，照常用上面三个。
+API_CUSTOM="${PO0FW_API:-}"
+case "$API_CUSTOM" in *43.142.1.200* | *console.po0.io* | *124.221.69.228*) API_CUSTOM="" ;; esac
+PIN_URL="${API_CUSTOM:-$API_PRIMARY}"
+# console 接口在 Cloudflare 后面，同时有 IPv4 / IPv6 地址。走 IPv6 的话服务端记下的是 IPv6 出口，
 # 而节点一般按 IPv4 连，白名单就白加了。默认强制 IPv4，纯 IPv6 网络才设成 0。
 FORCE_IPV4="${PO0FW_FORCE_IPV4:-1}"
 TOKENS="${PO0FW_TOKENS:-}"
@@ -56,13 +63,12 @@ case "${1:-}" in
   --pin) MODE_PIN=1 ;;
 esac
 
-API_HOST=$(printf '%s' "$API_URL" | sed 's|^https\{0,1\}://||; s|[:/].*$||')
-API_PORT=$(printf '%s' "$API_URL" | sed -n 's|^https\{0,1\}://[^:/]*:\([0-9]*\).*|\1|p')
+API_HOST=$(printf '%s' "$PIN_URL" | sed 's|^https\{0,1\}://||; s|[:/].*$||')
+API_PORT=$(printf '%s' "$PIN_URL" | sed -n 's|^https\{0,1\}://[^:/]*:\([0-9]*\).*|\1|p')
 [ -z "$API_PORT" ] && API_PORT=443
 
-# --pin：算出服务端公钥的 sha256 指纹。旧接口是裸 IP 的自签证书才需要这个；
-# 新接口 console.po0.io 是 Cloudflare 签发的正常证书，用 strict 即可，
-# 而且 Cloudflare 会轮换证书，钉住之后哪天突然全部失败。
+# --pin：算出主用接口公钥的 sha256 指纹。一般用不上：三个接口的证书都能过正常校验，
+# 用 strict 即可；证书会轮换，钉住之后哪天突然全部失败。
 if [ "${MODE_PIN:-0}" = "1" ]; then
   if ! command -v openssl >/dev/null 2>&1; then
     echo "需要 openssl 才能计算指纹" >&2
@@ -99,8 +105,8 @@ if [ -f "$LOG" ]; then
 fi
 
 if [ -z "$TOKENS" ]; then
-  log "❌ 未配置 token：在 $CONF 里设 PO0FW_TOKENS（serviceId:pgnfw_token），或用环境变量传入"
-  po0fw_notify error "未配置 token" "在 po0fw.conf 里设 PO0FW_TOKENS（如 1467:pgnfw_xxx）"
+  log "❌ 未配置 token：在 $CONF 里设 PO0FW_TOKENS（pgnfw_token），或用环境变量传入"
+  po0fw_notify error "未配置 token" "在 po0fw.conf 里设 PO0FW_TOKENS（如 pgnfw_xxx）"
   exit 2
 fi
 
@@ -110,9 +116,9 @@ if ! command -v curl >/dev/null 2>&1; then
   exit 2
 fi
 
-# 证书校验三档（新接口证书正常，用默认的 strict 即可）：
+# 证书校验三档（三个接口的证书都正常，用默认的 strict 即可）：
 #   strict   正常校验
-#   pinned   跳过链校验但钉住公钥指纹（旧接口裸 IP 自签证书时代的做法，新接口不建议）
+#   pinned   跳过链校验但钉住公钥指纹（不建议，证书会轮换）
 #   insecure 完全不校验（token 在 URL 里，会被中间人看到，不要用）
 case "$TLS_MODE" in
   strict) TLS_ARGS="" ;;
@@ -136,30 +142,38 @@ IP_ARGS=""
 [ "$FORCE_IPV4" = "1" ] && IP_ARGS="-4"
 
 # 单发。--noproxy 绕开环境变量里的代理；TUN 模式绕不过去，那要靠
-# Clash 配置里的 DOMAIN,console.po0.io,DIRECT 规则（见 override.yaml）。
-post_once() {
+# Clash 配置里的 DIRECT 规则（见 override.yaml）。
+post_once() { # post_once <METHOD> <URL>
+  url="$2"
+  set -- -X "$1"
+  [ "$2" = "POST" ] && set -- "$@" --data ''
   # shellcheck disable=SC2086
-  curl -sS \
+  curl -sS "$@" \
     --max-time "$REQ_TIMEOUT" \
     --noproxy '*' \
     -H 'Accept: application/json' \
     -w '\n%{http_code}' \
     $IP_ARGS $TLS_ARGS \
-    "$1" 2>&1
+    "$url" 2>&1
 }
 
-# 只对传输层失败重试；服务端给了明确答复（含 401 token 错、403 槽位冲突）就不再试。
-post_with_retry() {
-  url="$1"
+# 传输层失败、3xx、5xx 才重试，每次换下一个接口；服务端给了明确答复（含 401 token 错、
+# 403 槽位冲突）就不再试。IP 接口对无效 token 只回 302，换到 console 才会得到 401。
+post_with_retry() { # post_with_retry <METHOD|URL>...
   attempt=1
   while :; do
-    resp=$(post_once "$url")
+    endpoint="$1"
+    shift
+    set -- "$@" "$endpoint" # 轮到队尾
+    resp=$(post_once "${endpoint%%|*}" "${endpoint#*|}")
     code=$(printf '%s' "$resp" | tail -n1)
     case "$code" in
-      000) ;;                      # curl 连不上时也会打 000，这属于传输失败，要重试
-      [0-9][0-9][0-9]) return 0 ;; # 拿到真实 HTTP 状态码，无论几百都算有答复
+      000) answered=1 ;; # curl 连不上时也会打 000，这属于传输失败，要重试
+      [35][0-9][0-9]) answered=0 ;;
+      [0-9][0-9][0-9]) return 0 ;;
+      *) answered=1 ;;
     esac
-    [ "$attempt" -ge "$MAX_ATTEMPTS" ] && return 1
+    [ "$attempt" -ge "$MAX_ATTEMPTS" ] && return "$answered"
     sleep $((RETRY_BASE * attempt))
     attempt=$((attempt + 1))
   done
@@ -178,11 +192,12 @@ exit_ip="?"
 changed=0
 lines=""
 
-# 分隔符兼容 , | ; 和空白。每段三种写法：
-#   1467:pgnfw_xxx[@槽位]   serviceId:token
+# 分隔符兼容 , | ; 和空白。每段几种写法：
+#   pgnfw_xxx[@槽位]        只填 token，只走两个 IP 接口
+#   1467:pgnfw_xxx[@槽位]   serviceId:token，多一个 console 备用接口
 #   https://console.po0.io/...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]
-#                           面板给的整条加白链接（配置里记得整段加引号）
-#   pgnfw_xxx               旧写法，缺 serviceId，会报错提示
+#   https://43.142.1.200/api/firewall/pgnfw_xxx/add[?slot=0]
+#                           两种整条加白链接都行（配置里记得整段加引号）
 # set -f：链接里有 ?，不关掉通配符展开的话可能被当成文件名模式。
 set -f
 for item in $(printf '%s' "$TOKENS" | tr ',|;' '   '); do
@@ -193,6 +208,10 @@ for item in $(printf '%s' "$TOKENS" | tr ',|;' '   '); do
     *token=pgnfw_*)
       token=$(printf '%s' "$item" | sed -n 's/.*[?&]token=\(pgnfw_[0-9A-Za-z]*\).*/\1/p')
       sid=$(printf '%s' "$item" | sed -n 's/.*[?&][sS]ervice[iI]d=\([0-9]*\).*/\1/p')
+      slot=$(printf '%s' "$item" | sed -n 's/.*[?&]slot=\([0-9]*\).*/\1/p')
+      ;;
+    */api/firewall/pgnfw_*)
+      token=$(printf '%s' "$item" | sed -n 's|.*/api/firewall/\(pgnfw_[0-9A-Za-z]*\).*|\1|p')
       slot=$(printf '%s' "$item" | sed -n 's/.*[?&]slot=\([0-9]*\).*/\1/p')
       ;;
     [0-9]*:pgnfw_*)
@@ -213,17 +232,24 @@ for item in $(printf '%s' "$TOKENS" | tr ',|;' '   '); do
   pin_tag=""
   [ -n "$slot" ] && pin_tag=" 📌$slot"
 
-  if [ -z "$sid" ]; then
+  if [ -n "$API_CUSTOM" ] && [ -z "$sid" ]; then
     lines="$lines
-#$idx$pin_tag ❌ 缺 serviceId：写成 1467:pgnfw_xxx（数字换成你的），或粘贴面板里整条加白链接"
-    log "#$idx$pin_tag 缺 serviceId（旧写法 pgnfw_xxx 已不够用）"
+#$idx$pin_tag ❌ 缺 serviceId：设了 PO0FW_API 时必须写成 1467:pgnfw_xxx（数字换成你的）"
+    log "#$idx$pin_tag 缺 serviceId（PO0FW_API 自定义接口需要）"
     applied=0
     current_ip=""
   else
-    url="$API_URL?action=add&serviceId=$sid&token=$token"
-    [ -n "$slot" ] && url="$url&slot=$slot"
+    console_query="?action=add&serviceId=$sid&token=$token${slot:+&slot=$slot}"
+    ip_path="/$token/add${slot:+?slot=$slot}"
+    if [ -n "$API_CUSTOM" ]; then
+      set -- "GET|$API_CUSTOM$console_query"
+    elif [ -n "$sid" ]; then
+      set -- "POST|$API_PRIMARY$ip_path" "GET|$API_CONSOLE$console_query" "POST|$API_LEGACY$ip_path"
+    else
+      set -- "POST|$API_PRIMARY$ip_path" "POST|$API_LEGACY$ip_path"
+    fi
 
-    if ! post_with_retry "$url"; then
+    if ! post_with_retry "$@"; then
       err=$(printf '%s' "$resp" | head -1 | redact)
       lines="$lines
 #$idx$pin_tag ❌ 请求失败: $err"
@@ -254,6 +280,11 @@ for item in $(printf '%s' "$TOKENS" | tr ',|;' '   '); do
         lines="$lines
 #$idx$pin_tag ❌ HTTP 403 ${msg:-}（槽位冲突时需先去面板删旧槽位；没有 message 多半是被 Cloudflare 拦了）"
         log "#$idx$pin_tag HTTP 403: $(printf '%s' "$body" | head -c 160 | redact)"
+        ;;
+      3[0-9][0-9])
+        lines="$lines
+#$idx$pin_tag ❌ HTTP $code 接口返回跳转，多半是 token 无效，或接口又换了地址"
+        log "#$idx$pin_tag HTTP $code（跳转）"
         ;;
       2[0-9][0-9])
         if [ "$body_fail" -ge 1 ]; then
@@ -305,8 +336,8 @@ for item in $(printf '%s' "$TOKENS" | tr ',|;' '   '); do
 done
 
 if [ "$total" = "0" ]; then
-  log "❌ PO0FW_TOKENS 里没有合法的配置项（应为 1467:pgnfw_xxx 这种 serviceId:token）"
-  po0fw_notify error "未配置 token" "PO0FW_TOKENS 里没有合法的 serviceId:pgnfw_token"
+  log "❌ PO0FW_TOKENS 里没有合法的配置项（应为 pgnfw_xxx 或 1467:pgnfw_xxx）"
+  po0fw_notify error "未配置 token" "PO0FW_TOKENS 里没有合法的 pgnfw_token"
   exit 2
 fi
 

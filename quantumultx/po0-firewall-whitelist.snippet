@@ -2,14 +2,14 @@
 ;
 ; QX 不支持脚本参数，配置需先写入持久化存储（二选一）：
 ; 1) 在 QX 首页长按风车 → 数据中心/BoxJs，为 key `po0fw_tokens`
-;    写入 serviceId:token，如 1467:pgnfw_xxx（多台机器英文逗号分割；
-;    可加 @槽位 如 1467:pgnfw_xxx@0 钉固定坑位）；
+;    写入 pgnfw_ token（多台机器英文逗号分割；
+;    可在前面加 serviceId 如 1467:pgnfw_xxx，多一个备用接口；可加 @槽位 如 pgnfw_xxx@0 钉固定坑位）；
 ; 2) 或把脚本下载为本地文件，编辑开头的 INLINE_TOKENS 常量后引用本地路径。
 ;
 ; 安装方式（QX 无法远程订阅定时任务，必须手动放进本地配置）：
 ; - 把下面 [task_local] 的任务行加进你 QX 配置的 [task_local] 段；
 ; - 把 [filter_local] 的三条直连规则加进 [filter_local] 段（或作为「分流」引用）。
-;   host 那行对应主用接口，两行 ip-cidr 对应备用接口。
+;   三行分别对应三个接口（主用是 43.142.1.200），都要加。
 ; 任务行内引用的远程 .js 链接是允许的，只是这一行本身必须写在本地配置里。
 
 [task_local]

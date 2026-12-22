@@ -4,29 +4,31 @@
  * （Egern 运行模型不同，用独立的 egern/po0-firewall-whitelist.js）
  *
  * 接口（2026-12-23 用真 token 实测，三个地址背后是同一份白名单，返回格式也相同）：
- *   主用  GET  https://console.po0.io/modules/servers/penguin/api/firewall.php
+ *   主用  POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
+ *   备用  GET  https://console.po0.io/modules/servers/penguin/api/firewall.php
  *              ?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]
- *   备用  POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
  *   备用  POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]
- *   都是把"当前请求源 IP"加入白名单。主用接口必须用 GET，POST 会回 400 serviceId is
+ *   都是把"当前请求源 IP"加入白名单。两个 IP 接口不需要 serviceId；token 不对时不回
+ *   401，而是 302 跳到 console.po0.io，别把这个 302 当成接口下线。
+ *   console 接口要填了 serviceId 才能用，而且必须用 GET，POST 会回 400 serviceId is
  *   required；token 不对回 401 {"code":401,"message":"Unauthorized"}。
- *   备用接口不需要 serviceId；token 不对时不回 401，而是 302 跳到 console.po0.io，
- *   别把这个 302 当成接口下线。每次重试换下一个地址，见 endpointsFor()。
+ *   每次重试换下一个地址，见 endpointsFor()。
  *   成功时（2026-12-21 实测）与旧接口同一格式：
  *   {enabled, whitelist:[{ip,slot}], limit, currentIp}，条目仍带槽位信息。
  *   normalize() 也兼容外面再包一层 {code, message, data:{...}}；返回里缺 whitelist
  *   或 currentIp 时不算成功，标 ⚠️ 并把（抹掉 token 的）原文写进脚本日志。
  *   slot 参数沿用旧语义原样透传。
- * 直连规则：主用接口在 Cloudflare 后面，按域名写；两个备用接口按 IP-CIDR 写。
+ * 直连规则：两个 IP 接口按 IP-CIDR 写；console 接口在 Cloudflare 后面，按域名写。
  * 加白粒度为 C 段（/24，新旧接口都实测过）：whitelist 条目和 currentIp 可能被
  *   归一化成 x.x.x.0/24；脚本用 sameC24() 做匹配，兼容精确 IP 与 /24 段混杂。
  *
  * 配置项写法（每台机器一项，英文逗号分割；Shadowrocket 用 |）：
- *   1467:pgnfw_xxx            serviceId 与 token 用冒号连接（推荐）
- *   1467:pgnfw_xxx@0          同上，并钉在 0 号槽位
+ *   pgnfw_xxx                 只填 token 即可
+ *   pgnfw_xxx@0               同上，并钉在 0 号槽位
+ *   1467:pgnfw_xxx            前面加上 serviceId，多一个 console 备用接口；也可带 @槽位
  *   https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&serviceId=1467&token=pgnfw_xxx
- *                             直接粘贴面板给的整条加白链接也行
- *   pgnfw_xxx                 旧写法，没有 serviceId，只用两个备用接口
+ *   https://43.142.1.200/api/firewall/pgnfw_xxx/add
+ *                             两种整条加白链接都能直接粘贴
  *
  * 策略：
  * - 每次直接请求上报当前出口 IP，蜂窝与 WiFi/有线同等处理。
@@ -63,8 +65,9 @@
 
 var INLINE_TOKENS = "";
 
-var API_URL = "https://console.po0.io/modules/servers/penguin/api/firewall.php";
-var IP_API_URLS = ["https://43.142.1.200/api/firewall/", "https://124.221.69.228/api/firewall/"];
+var API_PRIMARY = "https://43.142.1.200/api/firewall/";
+var API_CONSOLE = "https://console.po0.io/modules/servers/penguin/api/firewall.php"; // 需要 serviceId
+var API_LEGACY = "https://124.221.69.228/api/firewall/";
 var STORE_PREFIX = "po0_fw_";
 var TOKENS_KEY = "po0fw_tokens";
 var HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
@@ -462,23 +465,24 @@ function normalize(status, body) {
 }
 
 // 按尝试顺序列出这台机器能用的接口，第 n 次尝试用第 n 个，用完从头轮。
-// 主用接口要 serviceId，旧写法没有，只能走 IP 接口。
+// console 接口要 serviceId，没填就跳过。它排在第二：token 无效时 IP 接口只回 302，
+// 紧接着由它给出明确的 401。
 function endpointsFor(item) {
   var token = encodeURIComponent(item.token);
   var hasSlot = item.slot !== null && item.slot !== undefined && item.slot !== "";
   var slot = hasSlot ? "slot=" + encodeURIComponent(item.slot) : "";
-  var list = IP_API_URLS.map(function (base) {
-    return { method: "POST", url: base + token + "/add" + (slot ? "?" + slot : "") };
-  });
+  var path = token + "/add" + (slot ? "?" + slot : "");
+  var list = [{ method: "POST", url: API_PRIMARY + path }];
   if (item.sid) {
-    list.unshift({
-      // 主用接口只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
+    list.push({
+      // 只认 GET：POST 不读 URL 上的参数（实测回 400 serviceId is required）
       method: "GET",
       url:
-        API_URL + "?action=add&serviceId=" + encodeURIComponent(item.sid) +
+        API_CONSOLE + "?action=add&serviceId=" + encodeURIComponent(item.sid) +
         "&token=" + token + (slot ? "&" + slot : ""),
     });
   }
+  list.push({ method: "POST", url: API_LEGACY + path });
   return list;
 }
 
@@ -633,10 +637,11 @@ function report(results) {
   finish(title, content, allOk);
 }
 
-// 分隔符兼容 , | ; 、 空白（整条链接里没有这些字符，可以安全切开）。每段三种写法：
+// 分隔符兼容 , | ; 、 空白（整条链接里没有这些字符，可以安全切开）。每段几种写法：
+//   pgnfw_xxx[@槽位]         只填 token，sid 为 null，只走 IP 接口
 //   1467:pgnfw_xxx[@槽位]   serviceId:token（冒号也认全角）
-//   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条链接
-//   pgnfw_xxx[@槽位]         旧写法，没有 serviceId，sid 为 null，只走 IP 接口
+//   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   console 整条链接
+//   .../api/firewall/pgnfw_xxx/add[?slot=0]                              IP 接口整条链接
 // 认不出的段（如未修改的占位提示）直接忽略。
 function parseItems(raw) {
   var out = [];
@@ -648,7 +653,7 @@ function parseItems(raw) {
       var sid = null;
       var token = null;
       var slot = null;
-      var m = seg.match(/[?&]token=(pgnfw_[0-9A-Za-z]+)/);
+      var m = seg.match(/(?:[?&]token=|\/api\/firewall\/)(pgnfw_[0-9A-Za-z]+)/);
       if (m) {
         token = m[1];
         sid = (seg.match(/[?&]serviceId=(\d+)/i) || [])[1] || null;
@@ -680,9 +685,9 @@ if (tokens.length === 0) {
     false,
     "po0 防火墙加白",
     "未配置 token",
-    "模块参数 tokens / 存储 key po0fw_tokens / 脚本内 INLINE_TOKENS 三选一填入 serviceId:token（如 1467:pgnfw_你的token）"
+    "模块参数 tokens / 存储 key po0fw_tokens / 脚本内 INLINE_TOKENS 三选一填入 pgnfw_你的token"
   );
-  finish("po0 加白：未配置 token", "请填入 serviceId:token（如 1467:pgnfw_你的token），多个用逗号分割", false);
+  finish("po0 加白：未配置 token", "请填入 pgnfw_你的token，多个用逗号分割", false);
 } else {
   // 最后一道防线：上面任何一环出意外时，也要赶在客户端 timeout 杀进程之前
   // 给出可见结果，而不是让用户面对"什么都没发生"。

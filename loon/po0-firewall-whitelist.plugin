@@ -1,15 +1,15 @@
 #!name=po0 防火墙自动加白
-#!desc=调用 po0 防火墙 API（console.po0.io）将本机当前出口 IP 加入白名单。每台机器填一项 serviceId:token，多台用英文逗号分割，network-changed 事件与每 10 分钟 cron 自动触发。每次运行都会写一行脚本日志（console.log），通知方式可在插件设置里选。
+#!desc=调用 po0 防火墙 API 将本机当前出口 IP 加入白名单。每台机器填一项 pgnfw_ token，多台用英文逗号分割，network-changed 事件与每 10 分钟 cron 自动触发。每次运行都会写一行脚本日志（console.log），通知方式可在插件设置里选。
 #!author=reallinzc
 #!homepage=https://github.com/Banezzz/po0fw
 #!icon=https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Panel.png
 
 [Argument]
-tokens = input,"",tag=API tokens,desc=每台机器写成 serviceId:token，如 1467:pgnfw_xxx（两项都在面板给的加白链接里：serviceId 后面的数字、token 后面的 pgnfw_ 串）；也可直接粘贴整条加白链接；多台用英文逗号分割；可选末尾加 @槽位（如 1467:pgnfw_xxx@0）钉固定坑位
+tokens = input,"",tag=API tokens,desc=每台机器填一项 pgnfw_ token；也可直接粘贴整条加白链接；多台用英文逗号分割；可选在前面加 serviceId（如 1467:pgnfw_xxx）多一个备用接口，在末尾加 @槽位（如 pgnfw_xxx@0）钉固定坑位
 notify = select,"change","always","fail","off",tag=通知方式,desc=change：出口或加白状态变了才通知（默认，平时静默）；always：每次运行都通知（排查「到底有没有自动执行」时用）；fail：没全部成功才通知；off：不通知
 
 [Rule]
-# 加白接口必须直连，服务端才能看到真实出口 IP；主用接口按域名写，备用接口按 IP 写
+# 加白接口必须直连，服务端才能看到真实出口 IP；主用接口和旧接口按 IP 写，console 备用接口按域名写
 DOMAIN,console.po0.io,DIRECT
 IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
 IP-CIDR,124.221.69.228/32,DIRECT,no-resolve

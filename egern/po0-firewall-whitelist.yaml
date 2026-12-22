@@ -1,16 +1,16 @@
 name: po0 防火墙自动加白
-description: 调用 po0 防火墙 API（console.po0.io）将本机当前出口 IP 加入白名单。每台机器一项 serviceId:token（英文逗号分割），每 10 分钟 cron 与网络变化时自动加白。加白 API 走直连。可选：末尾加 @槽位（如 1467:pgnfw_xxx@0）钉固定坑位。
+description: 调用 po0 防火墙 API 将本机当前出口 IP 加入白名单。每台机器一项 pgnfw_ token（英文逗号分割），每 10 分钟 cron 与网络变化时自动加白。加白 API 走直连。可选：前面加 serviceId（如 1467:pgnfw_xxx）多一个备用接口，末尾加 @槽位（如 pgnfw_xxx@0）钉固定坑位。
 author: reallinzc
 homepage: https://github.com/Banezzz/po0fw
 
-# 安装后在模块参数 tokens 填入 serviceId:token，如 1467:pgnfw_xxx（多台机器用英文逗号分割）。
-# 两项都在面板给的加白链接里：serviceId= 后的数字、token= 后的 pgnfw_ 串；也可直接粘贴整条链接。
+# 安装后在模块参数 tokens 填入 pgnfw_ token（多台机器用英文逗号分割）。
+# 可选：前面加 serviceId（如 1467:pgnfw_xxx），多一个备用接口。也可直接粘贴整条加白链接。
 # 可选：末尾加 @槽位（如 1467:pgnfw_xxx@0）把本机 IP 钉在该坑位。
 compat_arguments:
   tokens: ""
 
 # 加白 API 必须直连，确保服务端看到的是本机真实出口 IP 而不是代理出口
-# 主用接口在 Cloudflare 后面，按域名写；备用接口按 IP 写
+# 主用接口和旧接口按 IP 写；console 备用接口在 Cloudflare 后面，按域名写
 rules:
   - domain:
       match: console.po0.io

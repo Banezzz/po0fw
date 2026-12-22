@@ -6,12 +6,12 @@
  * 因此 Egern 不复用共享脚本 scripts/po0-firewall-whitelist.js，而是本独立文件。
  * 两者业务逻辑保持一致——改动加白/槽位/通知策略时请同步修改两份。
  *
- * 行为：把本机当前出口 IP 加白。主用 GET https://console.po0.io/modules/servers/penguin/
- *   api/firewall.php?action=add&serviceId=<数字>&token=<pgnfw_...>[&slot=N]；备用 POST
- *   43.142.1.200 与 124.221.69.228 的 /api/firewall/<token>/add[?slot=N]，不需要 serviceId。
+ * 行为：把本机当前出口 IP 加白。主用 POST https://43.142.1.200/api/firewall/<token>/add
+ *   [?slot=N]；备用依次是 console.po0.io（填了 serviceId 才用）和 124.221.69.228。
  *   每次重试换下一个地址。接口细节见共享脚本的文件头。
- *   配置来自模块参数 tokens（ctx.env.tokens），每台机器一项 serviceId:token
- *   （如 1467:pgnfw_xxx），也可直接粘贴整条加白链接；可带 @槽位 后缀钉固定坑位。
+ *   配置来自模块参数 tokens（ctx.env.tokens），每台机器一项 pgnfw_xxx 或
+ *   serviceId:token（如 1467:pgnfw_xxx），也可直接粘贴整条加白链接；可带 @槽位 后缀
+ *   钉固定坑位。
  *   成功时（2026-12-21 实测）与旧接口同一格式，解析逻辑与共享脚本的 normalize() 一致；
  *   缺 whitelist 或 currentIp 时不算成功，标 ⚠️。
  * 加白粒度为 C 段（/24，新旧接口都实测过）：whitelist 条目和 currentIp 可能被归一化成
@@ -22,8 +22,9 @@
  *   与共享脚本 scripts/po0-firewall-whitelist.js 保持同一套语义。
  */
 
-const API_URL = "https://console.po0.io/modules/servers/penguin/api/firewall.php";
-const IP_API_URLS = ["https://43.142.1.200/api/firewall/", "https://124.221.69.228/api/firewall/"];
+const API_PRIMARY = "https://43.142.1.200/api/firewall/";
+const API_CONSOLE = "https://console.po0.io/modules/servers/penguin/api/firewall.php"; // 需要 serviceId
+const API_LEGACY = "https://124.221.69.228/api/firewall/";
 const STORE_PREFIX = "po0_fw_";
 const HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
 
@@ -55,10 +56,11 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-// 分隔符兼容 , | ; 、 空白。每段三种写法（与共享脚本的 parseItems() 一致）：
+// 分隔符兼容 , | ; 、 空白。每段几种写法（与共享脚本的 parseItems() 一致）：
+//   pgnfw_xxx[@槽位]         只填 token，sid 为 null，只走 IP 接口
 //   1467:pgnfw_xxx[@槽位]   serviceId:token
-//   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   面板给的整条链接
-//   pgnfw_xxx[@槽位]         旧写法，没有 serviceId，sid 为 null，只走 IP 接口
+//   ...firewall.php?action=add&serviceId=1467&token=pgnfw_xxx[&slot=0]   console 整条链接
+//   .../api/firewall/pgnfw_xxx/add[?slot=0]                              IP 接口整条链接
 function parseTokens(raw) {
   const out = [];
   String(raw || "")
@@ -69,7 +71,7 @@ function parseTokens(raw) {
       let sid = null;
       let token = null;
       let slot = null;
-      let m = seg.match(/[?&]token=(pgnfw_[0-9A-Za-z]+)/);
+      let m = seg.match(/(?:[?&]token=|\/api\/firewall\/)(pgnfw_[0-9A-Za-z]+)/);
       if (m) {
         token = m[1];
         sid = (seg.match(/[?&]serviceId=(\d+)/i) || [])[1] || null;
@@ -207,17 +209,17 @@ function endpointsFor(item) {
   const token = encodeURIComponent(item.token);
   const hasSlot = item.slot !== null && item.slot !== undefined && item.slot !== "";
   const slot = hasSlot ? "slot=" + encodeURIComponent(item.slot) : "";
-  const list = IP_API_URLS.map(function (base) {
-    return { method: "post", url: base + token + "/add" + (slot ? "?" + slot : "") };
-  });
+  const path = token + "/add" + (slot ? "?" + slot : "");
+  const list = [{ method: "post", url: API_PRIMARY + path }];
   if (item.sid) {
-    list.unshift({
-      method: "get", // 主用接口只认 GET
+    list.push({
+      method: "get", // 只认 GET
       url:
-        API_URL + "?action=add&serviceId=" + encodeURIComponent(item.sid) +
+        API_CONSOLE + "?action=add&serviceId=" + encodeURIComponent(item.sid) +
         "&token=" + token + (slot ? "&" + slot : ""),
     });
   }
+  list.push({ method: "post", url: API_LEGACY + path });
   return list;
 }
 
@@ -334,7 +336,7 @@ export default async function (ctx) {
     ctx.notify({
       title: "po0 防火墙加白",
       subtitle: "未配置 token",
-      body: "模块参数 tokens 填入 serviceId:token（如 1467:pgnfw_你的token），多个用英文逗号分割",
+      body: "模块参数 tokens 填入 pgnfw_你的token，多个用英文逗号分割",
     });
     return;
   }
