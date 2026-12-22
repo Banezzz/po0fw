@@ -280,9 +280,10 @@ function getArgumentTokens() {
       } catch (e) {}
     }
     // 配置项里含整条加白链接时，链接自身的 & 会被下面按 & 拆参数时截断：
-    // 这种情况把整串（去掉 notify=）交给 parseItems()，由它按 token= / serviceId= 抽取。
+    // 这种情况把整串（去掉 notify= 和 tokens= 前缀）交给 parseItems()，由它按 token= /
+    // serviceId= 抽取。前缀不去掉的话，排在第一位的 1467:pgnfw_xxx 写法会认不出来而被漏掉。
     if (/token=pgnfw_/.test($argument)) {
-      return $argument.replace(/(^|&)notify=[^&]*/g, "");
+      return $argument.replace(/(^|&)notify=[^&]*/g, "").replace(/^&?tokens=/, "");
     }
     // Surge/Stash 风格 tokens=xxx&...
     var pairs = $argument.split("&");

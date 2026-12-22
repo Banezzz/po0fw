@@ -150,6 +150,15 @@ for (const client of CLIENTS) {
     });
   }
 
+  test(`${client}: several machines, one pasted as a full link`, async () => {
+    const link = `${API}?action=add&serviceId=2000&token=${TOKEN}b`;
+    const { requests } = await simulate(client, [applied, applied], `${ITEM}|${link}`);
+    assert.deepEqual(requests.map(({ url }) => url), [
+      `${API}?action=add&serviceId=1467&token=${TOKEN}&slot=0`,
+      link,
+    ]);
+  });
+
   test(`${client}: old token format asks for serviceId without a request`, async () => {
     const { requests, message } = await simulate(client, [], TOKEN);
     assert.equal(requests.length, 0);
