@@ -1,16 +1,81 @@
-# Clash 系客户端（Clash Verge Rev / FlClash）怎么加白
+# Clash 系客户端（FlClash / Clash Verge Rev）怎么加白
 
-## 先说结论：做不成模块，也不需要做成模块
+## 先说结论
 
-Clash Verge Rev 和 FlClash 共用 **mihomo（Clash.Meta）** 内核，而 **mihomo 没有 cron / event 脚本这个扩展点**。这不是"难做"，是没有插孔：
+| 客户端 | 做法 |
+|---|---|
+| **FlClash ≥ 0.9.6**（Android / Windows / macOS / Linux） | **直接装模块**，见下一节。不需要其它软件或系统服务 |
+| Clash Verge Rev、FlClash 低于 0.9.6、其它 mihomo 客户端 | 用系统调度器跑脚本，见「Linux」「macOS」「Windows」「Android 蜂窝」各节 |
+
+## FlClash：直接装模块
+
+0.9.6 起 FlClash 换成了自己的 Concord 内核，能导入 Surge 模块，并运行其中的 `cron`（定时）和 `network-changed`（网络变化）脚本。
+
+### 安装
+
+1. 工具 → MITM → 打开 **HTTPS 解密**。这是模块的总开关，不开的话脚本不会跑。本模块没有要解密的域名，不会解密流量，也**不用安装或信任证书**。
+2. 工具 → MITM → **模块** → 右上角 **+** → 通过 URL 导入：
+
+```
+https://raw.githubusercontent.com/Banezzz/po0fw/main/flclash/po0-firewall-whitelist.sgmodule
+```
+
+3. 点进模块，点 `tokens` 填入 `pgnfw_` token，多台用英文逗号分割。会移动的设备不要加 `@槽位`，见「槽位策略」。
+4. 打开「已开启」，在弹窗里确认允许运行脚本。
+5. 仪表盘的出站模式选 **规则**。
+
+直连规则模块自带，而且先于订阅的规则匹配，**不用再手写覆写规则**。
+
+> ⚠️ **不要用全局模式。** 全局模式不看规则，加白请求会从 `GLOBAL` 组选中的节点出去，加进白名单的是代理出口。
+
+### 验证
+
+模块详情 → **脚本** → 右键（手机上长按）`po0-fw-run` → **立即运行**，几秒后弹出结果：
+
+```
+po0 加白 2/2 · 出口 203.0.113.0/24
+#1 ✅ 3/5
+    203.0.113.0/24 ←
+```
+
+出口应是本机的宽带或蜂窝网段。「请求」页里 `43.142.1.200` 那几条应标 `DIRECT`。
+
+### 什么时候跑
+
+- **网络变化时**，以及**每 10 分钟**（整点对齐）。设备睡着时错过的定时，醒来后补跑一次。
+- 网络还没通时，在约 2 秒、8 秒、40 秒、2.5 分钟各试一次，任何一次成功就停。
+- **FlClash 要处于运行（已启动）状态**。Android 上把 FlClash 的电池设为「无限制」；电脑上打开自启动。
+
+### 通知
+
+出口 IP 或加白状态变了、或者失败时，FlClash **在前台**会显示应用内横幅。它不发系统通知，在后台时没有提示，想确认就用上面的「立即运行」。
+
+### 更新
+
+「更新」只更新模块文件，**不会更新脚本**。要更新脚本，在模块详情 → **远程文件** → 点**重新下载**。填过的 token 会保留。
+
+### 从旧方案迁移
+
+模块验证通过后，把旧的停掉，避免重复上报：
+
+- **Android**：关掉或删除 MacroDroid 里的宏。用 Termux 的，执行 `termux-job-scheduler --cancel-all`，或用 `crontab -e` 删掉那一行。
+- **Windows**（管理员 PowerShell）：`Unregister-ScheduledTask -TaskName 'po0fw-whitelist' -Confirm:$false`
+- **macOS**：`launchctl bootout gui/$(id -u)/com.po0fw.whitelist; rm ~/Library/LaunchAgents/com.po0fw.whitelist.plist`
+
+### 测试情况
+
+在 macOS 版 FlClash 0.9.7 上实测过：定时、网络变化、断网后重试、横幅和直连。**Android 和 Windows 没有实机测试**，它们用同一个内核；Android 在后台能否长期存活取决于手机系统。
+
+## Clash Verge Rev 为什么做不成模块
+
+它用的 **mihomo（Clash.Meta）** 内核**没有 cron / event 脚本这个扩展点**：
 
 - Verge Rev 的「Script」配置类型是 `function main(config) { return config }`，只在**生成配置时跑一次**，用来改配置对象，没有网络能力也没有定时能力；
-- FlClash 的「覆写」同理，纯配置变换；
 - mihomo 的 `script:` 只是规则匹配用的表达式快捷方式（如 `network == 'udp' and dst_port == 443`），不能发请求。
 
-看到「脚本」两个字先别高兴，都不是 Surge 那个脚本。
+想在 Mac / Windows 上用模块，可以换成 FlClash。留在 Verge Rev 就用系统调度器。
 
-好消息是这件事本来就不必在代理客户端里做。整个模块剥掉客户端兼容层之后实质只有一句 `POST https://43.142.1.200/api/firewall/<token>/add`（备用接口与写法见[仓库首页](../README.md)）。iOS 上做成 Surge 模块，纯粹是因为 iOS 不给你别的方式跑后台定时任务；Mac / Android / Linux 都有正经的系统调度器。
+这件事也不是非得在代理客户端里做。整个模块剥掉客户端兼容层之后实质只有一句 `POST https://43.142.1.200/api/firewall/<token>/add`（备用接口与写法见[仓库首页](../README.md)）。Mac / Windows / Linux 都有系统调度器可用。
 
 ## 谁来上报：按 C 段（/24）算账
 
@@ -20,7 +85,7 @@ Clash Verge Rev 和 FlClash 共用 **mihomo（Clash.Meta）** 内核，而 **mih
 |---|---|
 | 家里 WiFi（Mac、Windows、手机连 WiFi 时都在这个出口下） | **一台始终在家的设备**——常住的台式机（Windows / Mac）最现实，见下 |
 | iPhone 蜂窝 | iPhone 自己（Shadowrocket 模块，见仓库根目录） |
-| Android 蜂窝 | Android 自己（Termux，见下） |
+| Android 蜂窝 | Android 自己（FlClash 模块，见上） |
 
 ### 关于路由器
 
@@ -289,7 +354,7 @@ prepend-rules:
 ```
 
 - **Clash Verge Rev**：订阅 → 「全局扩展配置」（Merge 类型）→ 粘进去。写在这里订阅更新后不会被冲掉。
-- **FlClash**：设置 → 覆写 → 规则，逐条追加这三条规则（不用 `prepend-rules` 这层包装）。
+- **FlClash**（用模块的不用加，模块自带）：设置 → 覆写 → 规则，逐条追加这三条规则（不用 `prepend-rules` 这层包装）。
 
 > **三条都要加**，分别对应主用接口和两个备用接口。只有旧规则（只写了 `DOMAIN,console.po0.io` 或只写了 `124.221.69.228`）就换上新版脚本的话，主用接口的请求会走代理，加白的是代理出口。
 
@@ -297,7 +362,9 @@ prepend-rules:
 
 如果某台机器自己不发请求（靠别人覆盖），那台**可以不加**。
 
-## Android 蜂窝（FlClash）
+## Android 蜂窝（装不了 FlClash 模块时）
+
+> **FlClash ≥ 0.9.6 请直接装模块**，见上面「FlClash：直接装模块」。本节只适用于旧版 FlClash 或其它 Clash 客户端。
 
 这是唯一没法靠家里那台覆盖的场景——用移动数据时出口 IP 和家里完全无关。两种做法，二选一：
 
@@ -532,7 +599,7 @@ PO0FW_NOTIFY="change"   # 默认，不写也行
 
 ### 别忘了覆写规则
 
-FlClash 是 VPN 模式，**必须**在覆写里加上前面那条 DIRECT 规则，否则请求会走代理，服务端看到的就是代理出口 IP 了。
+上面两种方案都不带规则，而 FlClash 是 VPN 模式，**必须**在覆写里加上前面那条 DIRECT 规则，否则请求会走代理，服务端看到的就是代理出口 IP 了。
 
 ## 排错
 
@@ -571,6 +638,9 @@ Get-Content C:\ProgramData\po0fw\po0fw.log -Tail 20 -Wait
 
 | 现象 | 怎么查 |
 |---|---|
+| FlClash 模块：脚本不跑 | 「HTTPS 解密」和模块的「已开启」都要打开，FlClash 要已启动。再用「立即运行」看报错 |
+| FlClash 模块：加白的是代理出口 | 出站模式不是「规则」。切回规则模式再「立即运行」 |
+| FlClash 模块：更新后行为没变 | 「更新」不更新脚本，去「远程文件」点「重新下载」 |
 | Windows：`LastTaskResult` = 1 | 上报失败。看 `C:\ProgramData\po0fw\po0fw.log` 末尾几行，再对照上表 |
 | Windows：`LastTaskResult` = 2 | 配置错误（没填 token、`tls` 拼错、`pinned` 没配 `pin`）。手动跑 `.\po0fw.ps1 -Show` 会直接打印原因 |
 | Windows：任务不跑 | `Get-ScheduledTask -TaskName 'po0fw-whitelist'` 看是否注册且 `State` 为 `Ready`；`Get-ScheduledTaskInfo` 看 `LastRunTime` |
