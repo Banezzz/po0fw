@@ -333,7 +333,7 @@ https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;s
     <li>仪表盘的出站模式选<strong>规则</strong>。直连规则模块自带，不用手写。</li>
   </ol>
   <div class="tip warn"><strong>不要用全局模式。</strong> 全局模式不看规则，加白请求会从选中的节点出去，加进白名单的是代理出口。</div>
-  <p><strong>验证</strong>：模块详情 → 脚本 → 右键（手机上长按）<code>po0-fw-run</code> → <strong>立即运行</strong>，几秒后弹出结果。出口应是本机的宽带或蜂窝网段。</p>
+  <p><strong>验证</strong>：模块详情 → 脚本 → 右键（手机上应是长按，未实测）<code>po0-fw-run</code> → <strong>立即运行</strong>，几秒后弹出结果。出口应是本机的宽带或蜂窝网段。</p>
   <ul>
     <li><strong>触发</strong>：网络变化时，以及每 10 分钟。网络还没通时，约 2 秒 / 8 秒 / 40 秒 / 2.5 分钟各试一次。FlClash 要保持运行，Android 上把它的电池设为「无限制」。</li>
     <li><strong>通知</strong>：出口或加白状态变了、或者失败时，FlClash 在前台会显示应用内横幅。它不发系统通知。</li>

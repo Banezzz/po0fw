@@ -30,7 +30,7 @@ https://raw.githubusercontent.com/Banezzz/po0fw/main/flclash/po0-firewall-whitel
 
 ### 验证
 
-模块详情 → **脚本** → 右键（手机上长按）`po0-fw-run` → **立即运行**，几秒后弹出结果：
+模块详情 → **脚本** → 右键（手机上应是长按，未实测）`po0-fw-run` → **立即运行**，几秒后弹出结果：
 
 ```
 po0 加白 2/2 · 出口 203.0.113.0/24
