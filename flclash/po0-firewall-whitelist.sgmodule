@@ -1,0 +1,23 @@
+#!name=po0 防火墙自动加白
+#!desc=FlClash 专用（≥ 0.9.6，Android / Windows / macOS / Linux）。网络变化时与每 10 分钟自动把本机当前出口 IP 加入 po0 防火墙白名单。须先打开 工具 → MITM 的总开关，并使用规则模式。
+#!category=po0
+#!author=reallinzc
+#!arguments=tokens:""
+#!arguments-desc=tokens: 每台机器填一项 pgnfw_ token，多台用英文逗号 , 分割；也可直接粘贴整条加白链接；可选在前面加 serviceId（如 1467:pgnfw_xxx）多一个备用接口，在末尾加 @槽位（如 pgnfw_xxx@0）钉固定坑位
+
+# FlClash variant of ../po0-firewall-whitelist.sgmodule. Differences:
+# - retry=long spreads the attempts over about 2.5 minutes, because a phone that has just
+#   switched networks often has no connectivity for the first seconds. It needs timeout=240.
+# - No [Panel] section: FlClash has no panels. po0-fw-run is the manual trigger instead.
+
+[Rule]
+# FlClash ignores the policy field of script requests, so only these rules keep the request
+# off the proxy. Global mode skips rules and would whitelist the exit IP of the proxy.
+DOMAIN,console.po0.io,DIRECT
+IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
+IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
+
+[Script]
+po0-fw-cron = type=cron,cronexp="*/10 * * * *",script-path=https://raw.githubusercontent.com/Banezzz/po0fw/main/scripts/po0-firewall-whitelist.js,timeout=240,argument="retry=long&tokens={{{tokens}}}"
+po0-fw-event = type=event,event-name=network-changed,script-path=https://raw.githubusercontent.com/Banezzz/po0fw/main/scripts/po0-firewall-whitelist.js,timeout=240,argument="retry=long&tokens={{{tokens}}}"
+po0-fw-run = type=generic,script-path=https://raw.githubusercontent.com/Banezzz/po0fw/main/scripts/po0-firewall-whitelist.js,timeout=240,argument="retry=long&tokens={{{tokens}}}"

@@ -8,8 +8,10 @@ const IP_HOSTS = ['43.142.1.200', '124.221.69.228'];
 const [PRIMARY, LEGACY] = IP_HOSTS.map((host) => (path) => `POST https://${host}/api/firewall/${path}`);
 const TOKEN = 'pgnfw_fixture0';
 const ITEM = `1467:${TOKEN}@0`;
-const CLIENTS = ['Surge', 'Stash', 'Shadowrocket', 'Loon', 'QX', 'Egern'];
+const CLIENTS = ['Surge', 'Stash', 'Shadowrocket', 'Loon', 'QX', 'Egern', 'FlClash'];
+const LONG_RETRY_CLIENTS = ['Loon', 'FlClash'];
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const flclashModule = read('flclash/po0-firewall-whitelist.sgmodule');
 const sharedScript = read('scripts/po0-firewall-whitelist.js');
 const egernScript = read('egern/po0-firewall-whitelist.js')
   .replace(/^export default async function/m, 'globalThis.run = async function');
@@ -33,6 +35,7 @@ function createClock() {
       return nextId++;
     },
     clearTimeout: (id) => timers.delete(id),
+    now: () => now,
     async runUntil(isDone) {
       while (!isDone()) {
         await new Promise((resolve) => setImmediate(resolve));
@@ -57,7 +60,7 @@ async function simulate(client, responses, tokens = ITEM) {
   let done = false;
   const next = (method, options) => {
     const response = responses[requests.length];
-    requests.push({ ...options, method });
+    requests.push({ ...options, method, at: clock.now() });
     if (!response) throw new Error(`failed: ${options.url}`);
     return response;
   };
@@ -109,7 +112,9 @@ async function simulate(client, responses, tokens = ITEM) {
         }
         callback(null, { status: response.status }, response.body);
       };
-      env.$argument = `tokens=${tokens}`;
+      env.$argument = client === 'FlClash'
+        ? flclashModule.match(/argument="(.*)"$/m)[1].replace('{{{tokens}}}', tokens)
+        : `tokens=${tokens}`;
       env.$httpClient = { get: send('GET'), post: send('POST') };
       env.$persistentStore = {
         read: (key) => values.get(key),
@@ -118,7 +123,7 @@ async function simulate(client, responses, tokens = ITEM) {
       env.$notification = { post };
       if (client === 'Loon') env.$loon = 'fixture';
       if (client === 'Shadowrocket') env.$rocket = {};
-      if (client === 'Surge') env.$environment = { 'surge-version': 'fixture' };
+      if (client === 'Surge' || client === 'FlClash') env.$environment = { 'surge-version': 'fixture' };
       if (client === 'Stash') env.$environment = { 'stash-version': 'fixture' };
     }
     runInNewContext(sharedScript, env);
@@ -128,7 +133,7 @@ async function simulate(client, responses, tokens = ITEM) {
 }
 
 for (const client of CLIENTS) {
-  const attempts = client === 'Loon' ? 4 : 3;
+  const attempts = LONG_RETRY_CLIENTS.includes(client) ? 4 : 3;
   for (const [name, responses, requestCount, message] of [
     ['success', [applied], 1, /✅.*\n.*203\.0\.113\.0\/24 📌0 ←/],
     ['connection failure then success', [null, applied], 2, /✅/],
@@ -201,12 +206,31 @@ test('each client forces a direct request and does not follow redirects', async 
     Loon: { direct: 'DIRECT', redirect: false },
     QX: { direct: 'direct', redirect: false },
     Egern: { direct: 'DIRECT', redirect: 'manual' },
+    FlClash: { direct: 'DIRECT', redirect: false },
   });
+});
+
+test('retry schedule while the network stays down', async () => {
+  for (const [client, seconds] of [
+    ['Surge', [2, 4, 8]],
+    ['Loon', [2, 8, 38, 148]],
+    ['FlClash', [2, 8, 38, 148]],
+  ]) {
+    const { requests } = await simulate(client, []);
+    assert.deepEqual(requests.map(({ at }) => at / 1000), seconds, client);
+  }
+});
+
+test('every FlClash script selects the long retry and allows time for it', () => {
+  const scripts = flclashModule.match(/^po0-fw-.*$/gm);
+  assert.equal(scripts.length, 3);
+  for (const line of scripts) assert.match(line, /,timeout=240,argument="retry=long&tokens=\{\{\{tokens\}\}\}"$/);
 });
 
 test('all install configurations route the API host directly', () => {
   for (const [file, rule] of [
     ['po0-firewall-whitelist.sgmodule', /^DOMAIN,console\.po0\.io,DIRECT$/m],
+    ['flclash/po0-firewall-whitelist.sgmodule', /^DOMAIN,console\.po0\.io,DIRECT$/m],
     ['shadowrocket/po0-firewall-whitelist.srmodule', /^DOMAIN,console\.po0\.io,DIRECT$/m],
     ['loon/po0-firewall-whitelist.plugin', /^DOMAIN,console\.po0\.io,DIRECT$/m],
     ['clash/override.yaml', /^ {2}- DOMAIN,console\.po0\.io,DIRECT$/m],

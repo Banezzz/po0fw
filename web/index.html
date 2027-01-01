@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>po0 防火墙自动加白 · po0fw</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%A1%EF%B8%8F%3C/text%3E%3C/svg%3E">
-<meta name="description" content="自动把设备当前出口 IP 加入 po0 防火墙白名单。支持 Surge / Loon / Stash / Shadowrocket / Egern / Quantumult X，以及 Clash Verge / FlClash（macOS / Windows / Android + MacroDroid）。">
+<meta name="description" content="自动把设备当前出口 IP 加入 po0 防火墙白名单。支持 Surge / Loon / Stash / Shadowrocket / Egern / Quantumult X，FlClash（Android / Windows / macOS），以及 Clash Verge。">
 <style>
 :root{
   --vp-bg:#ffffff; --vp-bg-soft:#f6f6f7; --vp-bg-alt:#f9fafb;
@@ -163,7 +163,7 @@ footer{
 </div>
 
 <div class="features">
-  <div class="feature"><div class="icon">📱</div><h3>手机 + 电脑</h3><p>Surge / Loon / Stash / Shadowrocket / Egern / Quantumult X 一键装模块；Clash 系用系统调度器，macOS / Windows / Android 都能报。</p></div>
+  <div class="feature"><div class="icon">📱</div><h3>手机 + 电脑</h3><p>Surge / Loon / Stash / Shadowrocket / Egern / Quantumult X / FlClash 直接装模块，iOS / Android / Windows / macOS 都能报；Clash Verge 用系统调度器。</p></div>
   <div class="feature"><div class="icon">⚡</div><h3>即时 + 兜底</h3><p>切换网络瞬间通过 network-changed 事件触发，每 10 分钟 cron 兜底捕捉纯 IP 变更。</p></div>
   <div class="feature"><div class="icon">🎯</div><h3>无脑上报</h3><p>每次直接上报出口 IP，服务端对重复 IP 幂等去重。写满按写入时间自动淘汰最旧 IP。</p></div>
   <div class="feature"><div class="icon">🔄</div><h3>自动自愈</h3><p>被 FIFO 淘汰挤出白名单的设备，由自己的 cron / 切网事件在几分钟内自动补回。</p></div>
@@ -276,25 +276,26 @@ https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;s
 
     <div class="client">
       <div class="head">
+        <span class="badge emoji" aria-hidden="true">🤖</span>
+        <div><b>FlClash ≥ 0.9.6</b><span>Android / Windows / macOS · 模块</span></div>
+      </div>
+      <div class="install">
+        <a class="btn brand" href="#flclash">安装步骤</a>
+        <button class="copy" data-url="https://raw.githubusercontent.com/Banezzz/po0fw/main/flclash/po0-firewall-whitelist.sgmodule">复制链接</button>
+      </div>
+      <p class="note">工具 → MITM 打开「HTTPS 解密」，再到「模块」通过 URL 导入，填 <code>tokens</code>。不用装证书，也不用 MacroDroid 或任务计划程序。</p>
+    </div>
+
+    <div class="client">
+      <div class="head">
         <span class="badge emoji" aria-hidden="true">🖥️</span>
-        <div><b>Clash Verge / FlClash</b><span>Mac / Windows · 系统调度器</span></div>
+        <div><b>Clash Verge Rev</b><span>Mac / Windows · 系统调度器</span></div>
       </div>
       <div class="install">
         <a class="btn brand" href="#clash-mac">macOS 指南</a>
         <a class="btn alt" href="#clash-win">Windows 指南</a>
       </div>
-      <p class="note">mihomo 没有 cron / 脚本扩展点，做不成模块。本机跑 <code>po0fw.sh</code> / <code>po0fw.ps1</code>，launchd 或任务计划定时 + 切网触发。须先加 DIRECT 规则。</p>
-    </div>
-
-    <div class="client">
-      <div class="head">
-        <span class="badge emoji" aria-hidden="true">🤖</span>
-        <div><b>Android · FlClash</b><span>MacroDroid 直接发请求 / Termux 上报</span></div>
-      </div>
-      <div class="install">
-        <a class="btn brand" href="#clash-android">打开安卓指南</a>
-      </div>
-      <p class="note">蜂窝出口家里那台覆盖不了。最省事：只装 MacroDroid，切网和每 10 分钟直接发 GET 请求，分三轮发。想要「变了才弹」的通知：Termux 跑同一份脚本，MacroDroid 只负责切网时喊它。</p>
+      <p class="note">它的 mihomo 内核没有定时脚本，做不成模块。本机跑 <code>po0fw.sh</code> / <code>po0fw.ps1</code>，launchd 或任务计划定时 + 切网触发，须先加 DIRECT 规则。也可以换成 FlClash。</p>
     </div>
 
   </div>
@@ -320,7 +321,28 @@ https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;s
 
 <section id="clash">
   <h2>Clash 系 · Mac / Windows / Android</h2>
-  <p><strong>做不成模块。</strong> Clash Verge Rev 和 FlClash 共用 mihomo 内核，没有 cron / 网络变化脚本这个插孔。改由系统调度器跑同一句 <code>POST …/api/firewall/&lt;token&gt;/add</code>。服务端按 C 段（/24）加白，<strong>同一个出口只需一台设备上报</strong>。</p>
+  <p>服务端按 C 段（/24）加白，<strong>同一个出口只需一台设备上报</strong>。会出门的笔记本 / 手机<strong>不要加 <code>@槽位</code></strong>：白名单只有 5 个坑，只让一台始终在家的设备钉槽；出门设备钉了，家里 WAN 会被挤掉。</p>
+
+  <h3 id="flclash">FlClash ≥ 0.9.6：装模块（推荐）</h3>
+  <ol class="steps">
+    <li><strong>工具 → MITM</strong> → 打开 <strong>HTTPS 解密</strong>。这是模块的总开关；本模块不解密任何流量，不用安装或信任证书。</li>
+    <li><strong>工具 → MITM → 模块</strong> → 右上角 <strong>+</strong> → <strong>通过 URL 导入</strong>：
+      <pre><code>https://raw.githubusercontent.com/Banezzz/po0fw/main/flclash/po0-firewall-whitelist.sgmodule</code></pre></li>
+    <li>点进模块，在 <code>tokens</code> 填 <code>pgnfw_</code> token，多台用英文逗号分割。</li>
+    <li>打开「已开启」，确认允许运行脚本。</li>
+    <li>仪表盘的出站模式选<strong>规则</strong>。直连规则模块自带，不用手写。</li>
+  </ol>
+  <div class="tip warn"><strong>不要用全局模式。</strong> 全局模式不看规则，加白请求会从选中的节点出去，加进白名单的是代理出口。</div>
+  <p><strong>验证</strong>：模块详情 → 脚本 → 右键（手机上应是长按，未实测）<code>po0-fw-run</code> → <strong>立即运行</strong>，几秒后弹出结果。出口应是本机的宽带或蜂窝网段。</p>
+  <ul>
+    <li><strong>触发</strong>：网络变化时，以及每 10 分钟。网络还没通时，约 2 秒 / 8 秒 / 40 秒 / 2.5 分钟各试一次。FlClash 要保持运行，Android 上把它的电池设为「无限制」。</li>
+    <li><strong>通知</strong>：出口或加白状态变了、或者失败时，FlClash 在前台会显示应用内横幅。它不发系统通知。</li>
+    <li><strong>更新</strong>：「更新」不会更新脚本，要在模块详情 → 远程文件 → 点<strong>重新下载</strong>。</li>
+    <li><strong>从旧方案换过来</strong>：验证通过后，停掉 MacroDroid 的宏、Windows 计划任务或 macOS 的 launchd 任务，命令见 <a href="https://github.com/Banezzz/po0fw/blob/main/clash/README.md#从旧方案迁移">clash/README.md</a>。</li>
+  </ul>
+
+  <h3>其它 Clash 客户端：系统调度器</h3>
+  <p>Clash Verge Rev 等用 mihomo 内核的客户端没有定时 / 网络变化脚本，做不成模块。改由系统调度器跑同一句 <code>POST …/api/firewall/&lt;token&gt;/add</code>。下面几节都是这种做法，<strong>用 FlClash 模块的不用看</strong>。</p>
   <div class="tip warn"><strong>TUN 开着时必须先加 DIRECT。</strong> 系统流量全进 mihomo，<code>curl --noproxy</code> 绕不开。漏了这一步脚本会显示成功，但服务端看到的是代理出口 IP，等于白加。</div>
   <pre><code>prepend-rules:
   - IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
@@ -329,9 +351,8 @@ https://console.po0.io/modules/servers/penguin/api/firewall.php?action=add&amp;s
   <p><strong>三条都要加</strong>，分别对应主用接口和两个备用接口。只有旧规则就换上新版脚本的话，加白的会是代理出口。</p>
   <ul>
     <li><strong>Clash Verge Rev</strong>：订阅 → 全局扩展配置（Merge）→ 粘进去。写在这里订阅更新冲不掉。若当前是 <code>mode: global</code>，规则整个不生效，这条也白加，要切回 <code>rule</code> 模式。</li>
-    <li><strong>FlClash</strong>：设置 → 覆写 → 规则，直接追加那条 <code>DOMAIN</code> 规则（不用 <code>prepend-rules</code> 包装）。</li>
+    <li><strong>旧版 FlClash</strong>：设置 → 覆写 → 规则，逐条追加这三条规则（不用 <code>prepend-rules</code> 包装）。</li>
   </ul>
-  <p>会出门的笔记本 / 手机<strong>不要加 <code>@槽位</code></strong>。白名单只有 5 个坑，只让一台始终在家的设备钉槽；出门设备钉了，家里 WAN 会被挤掉。</p>
   <p>通知默认打开，跟 Shadowrocket 同一套：<strong>只在出口 IP 或加白状态变了才弹</strong>，例行定时保持安静。标题是 <code>po0 防火墙加白</code>。</p>
 
   <h3 id="clash-mac">macOS（launchd）</h3>
@@ -360,7 +381,7 @@ $xml = (Get-Content C:\po0fw\po0fw-task.xml -Raw) -replace '__PO0FW_DIR__', 'C:\
 Register-ScheduledTask -TaskName 'po0fw-whitelist' -Xml $xml -Force</code></pre>
   <p>任务每 10 分钟 + 开机 + 网络已连接。以 SYSTEM 跑，不闪黑框；通知会走 <code>msg.exe</code> 会话消息（toast 到不了当前用户）。<code>notify</code> 默认 <code>change</code>。</p>
 
-  <h3 id="clash-android">Android（FlClash）</h3>
+  <h3 id="clash-android">Android（装不了 FlClash 模块时）</h3>
   <p>蜂窝出口家里那台覆盖不了，手机要自己报。两种做法二选一：<strong>方案一</strong>只装 MacroDroid，直接发请求，最省事但没有通知；<strong>方案二</strong> Termux 跑脚本上报（有「变了才弹」的通知、有日志），MacroDroid 只负责切网时把脚本喊起来。两种都必须先在 FlClash 覆写里加上面那三条直连规则。</p>
 
   <h3>方案一：只用 MacroDroid 直接发请求</h3>
@@ -446,7 +467,7 @@ termux-reload-settings</code></pre>
     <li><strong>无脑上报</strong>：每次直接 GET 一次加白接口上报当前出口 IP，服务端对已在白名单的 IP 做幂等处理（不重复占坑、不推进淘汰队列），无需先查询。白名单上限 5 个，写满按写入时间先进先出淘汰。</li>
     <li><strong>C 段加白</strong>：服务端按 /24 网段加白并回显（如 <code>203.0.113.0/24</code>），同段内换 IP 不消耗新坑位、不推进淘汰，家宽拨号重连通常不产生新写入。</li>
     <li><strong>自愈</strong>：每台设备都在自动检查，就算某台设备的 IP 被淘汰挤出白名单，它自己的 cron/切网事件最迟 10 分钟内会自动补回。</li>
-    <li><strong>安静运行</strong>：状态用持久化存储记账，只在出口 IP / 加白状态变化、失败或没配 token 时才推送通知（Shadowrocket、macOS、Windows、Android 同一套）。</li>
+    <li><strong>安静运行</strong>：状态用持久化存储记账，只在出口 IP / 加白状态变化、失败或没配 token 时才推送通知（Shadowrocket、FlClash、macOS、Windows、Android 同一套）。</li>
     <li><strong>隐私</strong>：面板不显示 token；token 只保存在你自己的客户端配置里，仓库与页面不包含、不上传任何 token。</li>
   </ul>
   <div class="tip warn">
@@ -457,17 +478,17 @@ termux-reload-settings</code></pre>
 <section>
   <h2>FAQ</h2>
   <p><strong>Q: 走代理时会把代理服务器 IP 加白吗？</strong><br>
-  模块客户端（Surge 等）自带三个加白接口的直连规则，并且会在请求里强制直连。Clash 系 TUN 开着时必须自己加上面那三条直连规则，否则服务端看到的是代理 IP。</p>
+  模块客户端（Surge 等）自带三个加白接口的直连规则，并且会在请求里强制直连。FlClash 只靠模块规则直连，所以要用规则模式，不能用全局模式。Clash Verge 等开着 TUN 时必须自己加上面那三条直连规则，否则服务端看到的是代理 IP。</p>
   <p><strong>Q: 结果里出现「服务端看到的是 IPv6 出口」？</strong><br>
   主用接口是 IPv4，不会这样；换到备用的 <code>console.po0.io</code> 时，它有 IPv6 地址，网络支持 IPv6 的话可能走 v6，白名单记下的是 IPv6 出口，而节点一般按 IPv4 连。Clash 的 shell 版默认强制 IPv4；手机上可以在客户端里关掉 IPv6。</p>
   <p><strong>Q: 家宽换 IP 后多久生效？</strong><br>
-  网络切换事件是即时的；纯粹的公网 IP 变更最迟 10 分钟内被 cron / launchd / 任务计划捕捉。Android + MacroDroid 切网后分三轮发（约 8 秒 / 40 秒 / 2.5 分钟），定时兜底 10 分钟。</p>
+  网络切换事件是即时的；纯粹的公网 IP 变更最迟 10 分钟内被 cron / launchd / 任务计划捕捉。FlClash 模块切网后最多试到约 2.5 分钟。Android + MacroDroid 切网后分三轮发（约 8 秒 / 40 秒 / 2.5 分钟），定时兜底 10 分钟。</p>
   <p><strong>Q: 不同客户端功能有差异吗？</strong><br>
-  核心加白逻辑完全一致。差异：不支持 <code>$network</code> 的客户端没有 📶 蜂窝标记；Loon 无面板（可在脚本列表手动执行），加白请求强制直连，切网后的重试拉长到约 2.5 分钟；QX 无面板与脚本参数（token 走存储 key）；Clash 系用系统调度器，不是模块。</p>
+  核心加白逻辑完全一致。差异：不支持 <code>$network</code> 的客户端没有 📶 蜂窝标记；Loon 无面板（可在脚本列表手动执行），加白请求强制直连，切网后的重试拉长到约 2.5 分钟；QX 无面板与脚本参数（token 走存储 key）；FlClash 无面板，可用「立即运行」看结果，通知只有前台横幅；Clash Verge 用系统调度器，不是模块。</p>
   <p><strong>Q: 支持几台 po0 机器？</strong><br>
   不限，每台一项 <code>pgnfw_</code> token，逗号分割即可，面板按 #1 #2 … 分行显示。</p>
   <p><strong>Q: 安卓能只用 MacroDroid 直接发 HTTP 吗？</strong><br>
-  能，就是上面的方案一，方法用 POST。接口证书正常，SSL 选项保持默认即可，不用勾「忽略 SSL」。代价是没有通知、token 存在宏里，以及请求要分三轮发。</p>
+  能，就是上面的方案一，不过 FlClash ≥ 0.9.6 直接装模块更省事。方法用 POST。接口证书正常，SSL 选项保持默认即可，不用勾「忽略 SSL」。代价是没有通知、token 存在宏里，以及请求要分三轮发。</p>
 </section>
 
 <footer>

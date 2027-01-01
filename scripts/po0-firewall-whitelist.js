@@ -1,6 +1,6 @@
 /*
  * po0 防火墙自动加白
- * 兼容：Surge / Stash / Shadowrocket / Loon / Quantumult X
+ * 兼容：Surge / Stash / Shadowrocket / Loon / Quantumult X / FlClash（≥ 0.9.6）
  * （Egern 运行模型不同，用独立的 egern/po0-firewall-whitelist.js）
  *
  * 接口（2026-12-23 用真 token 实测，三个地址背后是同一份白名单，返回格式也相同）：
@@ -93,6 +93,8 @@ function hasEnvironment(key) {
 // 时序预算，需装进载体里的 timeout：
 //   默认：稳定等待 2s + 3 次尝试 × 12s + 退避 2s、4s = 最坏 44s，watchdog 50s，载体 timeout=60。
 //   Loon：稳定等待 2s + 4 次尝试 × 12s + 退避 6s、30s、110s = 最坏 196s，watchdog 210s，插件 timeout=240。
+//   retry=long in the script argument selects the Loon budget elsewhere (the FlClash module
+//   uses it). The module that passes it must set timeout=240.
 // 调大任何一项时记得同步检查这个总和仍小于 WATCHDOG_MS，WATCHDOG_MS 仍小于载体 timeout。
 //
 // Loon 拉长的原因：切网后头几秒网络常常还没通，这时请求是秒失败的，2s、4s 的退避会让
@@ -102,9 +104,10 @@ function hasEnvironment(key) {
 // 其余客户端的载体 timeout 仍是 60，保持原样。
 var SETTLE_DELAY_MS = 2000; // 事件触发后先让接口稳定，避免第一发就撞上隧道重建
 var REQ_TIMEOUT_MS = 12000; // 单次请求的 JS 层硬超时
-var RETRY_WAITS_MS = isLoon ? [6000, 30000, 110000] : [2000, 4000]; // 第 n 次传输失败后等第 n 项
+var longRetry = isLoon || getArgumentOption("retry") === "long";
+var RETRY_WAITS_MS = longRetry ? [6000, 30000, 110000] : [2000, 4000]; // 第 n 次传输失败后等第 n 项
 var MAX_ATTEMPTS = RETRY_WAITS_MS.length + 1; // 含首次
-var WATCHDOG_MS = isLoon ? 210000 : 50000; // 最后兜底，必须小于载体的 timeout
+var WATCHDOG_MS = longRetry ? 210000 : 50000; // 最后兜底，必须小于载体的 timeout
 
 function storeRead(key) {
   try {
@@ -160,27 +163,24 @@ function clientName() {
   }
 }
 
-// 通知策略，与 Windows / Android / macOS 版的 notify 一致：
-//   change（默认）出口 IP 或加白状态变了才弹，配置错误也弹；
-//   always 每次都弹（调试用）；fail 只要没全部成功就弹；off 一律不弹。
-// 取值来自插件参数 notify（Loon 的对象形态，或 tokens=..&notify=.. 字符串形态）。
-// 没提供、写错都按 change，免得手误把通知整个关掉。
-function getNotifyMode() {
+// Reads one option besides tokens from the script argument, in the object form (Loon) or the
+// "tokens=..&name=.." string form. Returns "" when it is absent or cannot be parsed.
+function getArgumentOption(name) {
   var raw = "";
   try {
     if (typeof $argument !== "undefined" && $argument !== null) {
       if (typeof $argument === "object") {
-        raw = String($argument.notify || "");
+        raw = String($argument[name] || "");
       } else if (typeof $argument === "string") {
         var s = $argument;
         if (/^["'].*["']$/.test(s)) s = s.slice(1, -1);
         if (s.charAt(0) === "{") {
-          raw = String(JSON.parse(s).notify || "");
+          raw = String(JSON.parse(s)[name] || "");
         } else {
           var pairs = s.split("&");
           for (var i = 0; i < pairs.length; i++) {
             var idx = pairs[i].indexOf("=");
-            if (idx > 0 && pairs[i].slice(0, idx) === "notify") {
+            if (idx > 0 && pairs[i].slice(0, idx) === name) {
               raw = decodeURIComponent(pairs[i].slice(idx + 1));
             }
           }
@@ -188,7 +188,16 @@ function getNotifyMode() {
       }
     }
   } catch (e) {}
-  raw = raw.trim().toLowerCase();
+  return raw.trim().toLowerCase();
+}
+
+// 通知策略，与 Windows / Android / macOS 版的 notify 一致：
+//   change（默认）出口 IP 或加白状态变了才弹，配置错误也弹；
+//   always 每次都弹（调试用）；fail 只要没全部成功就弹；off 一律不弹。
+// 取值来自插件参数 notify（Loon 的对象形态，或 tokens=..&notify=.. 字符串形态）。
+// 没提供、写错都按 change，免得手误把通知整个关掉。
+function getNotifyMode() {
+  var raw = getArgumentOption("notify");
   if (/^(1|true|yes|on|always)$/.test(raw)) return "always";
   if (/^(0|false|no|none|off)$/.test(raw)) return "off";
   if (raw === "fail") return "fail";
@@ -286,10 +295,10 @@ function getArgumentTokens() {
       } catch (e) {}
     }
     // 配置项里含整条加白链接时，链接自身的 & 会被下面按 & 拆参数时截断：
-    // 这种情况把整串（去掉 notify= 和 tokens= 前缀）交给 parseItems()，由它按 token= /
+    // 这种情况把整串（去掉 notify= / retry= 和 tokens= 前缀）交给 parseItems()，由它按 token= /
     // serviceId= 抽取。前缀不去掉的话，排在第一位的 1467:pgnfw_xxx 写法会认不出来而被漏掉。
     if (/token=pgnfw_/.test($argument)) {
-      return $argument.replace(/(^|&)notify=[^&]*/g, "").replace(/^&?tokens=/, "");
+      return $argument.replace(/(^|&)(notify|retry)=[^&]*/g, "").replace(/^&?tokens=/, "");
     }
     // Surge/Stash 风格 tokens=xxx&...
     var pairs = $argument.split("&");
